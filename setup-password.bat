@@ -1,4 +1,4 @@
 @echo off
 cd /d "%~dp0"
-python -m fasterweb --set-password
+python -m armaforge --set-password
 pause

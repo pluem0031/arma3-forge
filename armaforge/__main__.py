@@ -1,5 +1,5 @@
-"""Entry point:  python -m fasterweb            -> run the web server
-                python -m fasterweb --set-password -> create/replace the admin login"""
+"""Entry point:  python -m armaforge            -> run the web server
+                python -m armaforge --set-password -> create/replace the admin login"""
 import getpass
 import sys
 

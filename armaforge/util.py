@@ -59,7 +59,7 @@ def log(msg, level="INFO"):
         _log.append((_log_seq, line))
     print(line, flush=True)
     try:
-        with open(DATA / "faster-web.log", "a", encoding="utf-8") as f:
+        with open(DATA / "arma-forge.log", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except OSError:
         pass

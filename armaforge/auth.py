@@ -99,7 +99,7 @@ def check_setup_code(code):
             raise BadSetupCode("Too many wrong setup codes. Wait 5 minutes.")
         if not _setup_code or not hmac.compare_digest(_normalize(code), _setup_code):
             _setup_failures.append(now)
-            raise BadSetupCode("Wrong setup code. Copy it from the server console or data/faster-web.log.")
+            raise BadSetupCode("Wrong setup code. Copy it from the server console or data/arma-forge.log.")
 
 
 def _use_code():

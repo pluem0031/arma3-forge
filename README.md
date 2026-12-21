@@ -10,12 +10,12 @@ Made by **Arawan Special Force (A.W.S.F.)**
 เขียนด้วย Python ล้วน ไม่ต้องลงแพ็กเกจเพิ่ม (ใช้ Python 3.12 ขึ้นไป)
 
 ```
-git clone https://github.com/<your-account>/arma3-forge.git
+git clone https://github.com/pluem0031/arma3-forge.git
 ```
 
 ## ตั้งค่าครั้งแรก (ทุกระบบ)
 1. เปิดโปรแกรม (`start.bat` บน Windows, `./start.sh` บน Linux) คอนโซลจะแสดงที่อยู่เว็บ เช่น
-   `http://<IP เครื่อง>:8090` และ **Setup code** แบบใช้ครั้งเดียว (ดูย้อนหลังได้ใน `data/faster-web.log`)
+   `http://<IP เครื่อง>:8090` และ **Setup code** แบบใช้ครั้งเดียว (ดูย้อนหลังได้ใน `data/arma-forge.log`)
 2. เปิดเว็บ จะเจอหน้า "ตั้งค่าครั้งแรก" ใส่ Setup code แล้วเลือกอย่างใดอย่างหนึ่ง:
    - ตั้งชื่อผู้ใช้และรหัสผ่านเจ้าของ (อย่างน้อย 10 ตัว) หรือ
    - กด "ใช้บัญชี Steam ของฉันเป็นเจ้าของ"
@@ -101,7 +101,7 @@ localhost และโดเมนที่ใส่ไว้ใน Settings > W
 - `profiles\*.json`: โปรไฟล์เซิร์ฟ
 - `auth.json`: บัญชีแอดมิน
 - `web.json`: พอร์ต, address ที่ฟัง, โดเมน, HTTPS และ hash ของ Public API key (แก้ได้จากหน้า Settings)
-- `faster-web.log`: log ของโปรแกรม
+- `arma-forge.log`: log ของโปรแกรม
 
 ## เครดิต
 Arma Forge ทำโดย **Arawan Special Force (A.W.S.F.)**

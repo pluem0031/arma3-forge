@@ -44,7 +44,7 @@ Wants=network-online.target
 Type=simple
 User=$RUN_USER
 WorkingDirectory=$DIR
-ExecStart=$PYTHON -m fasterweb
+ExecStart=$PYTHON -m armaforge
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1

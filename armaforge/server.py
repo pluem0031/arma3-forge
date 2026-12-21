@@ -454,7 +454,7 @@ def api_log(h, body, q):
 
 # ====================================================================== handler
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FASTERWeb"
+    server_version = "ArmaForge"
     sys_version = ""
     secure = False
     public_hosts = []  # e.g. ["arma.example.com"] when served through Cloudflare Tunnel

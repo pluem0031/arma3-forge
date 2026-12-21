@@ -11,7 +11,7 @@ if not defined PYTHON (
 if not defined PYTHON set "PYTHON=python"
 :loop
 echo [%date% %time%] starting Arma Forge (%PYTHON%) >> "data\service.log"
-"%PYTHON%" -m fasterweb >> "data\service.log" 2>&1
+"%PYTHON%" -m armaforge >> "data\service.log" 2>&1
 echo [%date% %time%] Arma Forge exited with code %errorlevel%, restarting in 10 s >> "data\service.log"
 ping -n 11 127.0.0.1 >nul
 goto loop

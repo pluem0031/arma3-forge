@@ -7,5 +7,5 @@ if not defined PYTHON (
   for /f "delims=" %%p in ('py -3 -c "import sys;print(sys.executable)" 2^>nul') do set "PYTHON=%%p"
 )
 if not defined PYTHON set "PYTHON=python"
-"%PYTHON%" -m fasterweb
+"%PYTHON%" -m armaforge
 pause

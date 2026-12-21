@@ -1,0 +1,10 @@
+{
+  "steamcmd_dir": "C:\\arma3\\steamcmd",
+  "arma_dir": "C:\\arma3\\arma3server",
+  "mod_staging_dir": "C:\\arma3\\ModStagingDirectory",
+  "steam_user": "your_steam_username",
+  "branch": "stable",
+  "validate": true,
+  "check_mod_updates_on_start": false,
+  "local_mod_folders": []
+}

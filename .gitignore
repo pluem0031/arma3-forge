@@ -1,0 +1,31 @@
+# ---- Runtime data: NEVER commit -------------------------------------------------
+# data/ holds the admin password hash, login sessions, admin SteamIDs, server and admin
+# passwords inside profiles, the encrypted Steam password and Discord webhook, the Linux
+# secret key (data/secret.key), public host names, and logs with visitors' IPs/SteamIDs.
+# The app creates everything it needs on first start; see examples/ for the file formats.
+data/
+*.key
+*.dat
+# HTTPS cert/key files (web.json certfile/keyfile)
+*.pem
+*.pfx
+*.p12
+
+# SteamCMD install (default location is ./steamcmd); it caches Steam login tokens
+steamcmd/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local env / editor / OS
+.env
+.env.*
+*.log
+*.tmp
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

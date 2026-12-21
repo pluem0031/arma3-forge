@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arma Forge</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-box">
+    <h1><span class="logo">AF</span> Arma Forge</h1>
+    <p class="muted">Arma 3 Server Manager</p>
+    <a class="steam-btn" href="/auth/steam">เข้าสู่ระบบด้วย Steam</a>
+    <p class="help">เข้าได้เฉพาะ SteamID ที่อยู่ในรายชื่อแอดมิน</p>
+    <details>
+      <summary class="muted">รหัสผ่านสำรอง (เจ้าของเท่านั้น)</summary>
+      <div class="login-fields">
+        <label>Username<input name="username" autocomplete="username"></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password"></label>
+        <button type="submit">เข้าสู่ระบบด้วยรหัสผ่าน</button>
+      </div>
+    </details>
+    <p id="login-error" class="error"></p>
+    <p class="credit">Arma Forge · ทำโดย Arawan Special Force (A.W.S.F.)</p>
+  </form>
+</div>
+
+<div id="setup" class="login hidden">
+  <form id="setup-form" class="login-box">
+    <h1><span class="logo">AF</span> Arma Forge</h1>
+    <p class="muted">ตั้งค่าครั้งแรก: สร้างบัญชีเจ้าของ</p>
+    <p class="help">ใส่รหัสตั้งค่า (Setup code) ที่แสดงในคอนโซลตอนเปิดโปรแกรม หรือในไฟล์ <code>data/faster-web.log</code> บนเครื่องเซิร์ฟ รหัสใช้ได้ครั้งเดียว</p>
+    <label>Setup code<input name="code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX"></label>
+    <label>Username<input name="username" autocomplete="username" value="admin"></label>
+    <label>Password (อย่างน้อย 10 ตัว)<input name="password" type="password" autocomplete="new-password"></label>
+    <label>Password อีกครั้ง<input name="password2" type="password" autocomplete="new-password"></label>
+    <button type="submit">สร้างบัญชีเจ้าของ</button>
+    <button type="button" id="setup-steam" class="steam-btn">หรือใช้บัญชี Steam ของฉันเป็นเจ้าของ</button>
+    <p class="help">หลังตั้งเสร็จ เพิ่มแอดมินด้วย SteamID ได้ในหน้า Admins (เฉพาะ SteamID ที่เพิ่มไว้เท่านั้นที่ล็อกอินด้วย Steam ได้)</p>
+    <p id="setup-error" class="error"></p>
+    <p class="credit">Arma Forge · ทำโดย Arawan Special Force (A.W.S.F.)</p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <nav class="side">
+    <div class="brand"><span class="logo">AF</span> Arma Forge</div>
+    <a data-page="status">📊 Server Status</a>
+    <a data-page="steam">⬇️ Steam Updater</a>
+    <a data-page="mods">🧩 Arma Mods</a>
+    <a data-page="missions">🗺️ Missions</a>
+    <a data-page="scoreboard">🏆 Scoreboard</a>
+    <div class="side-title">Profiles <button id="new-profile" class="tiny" title="New profile">＋</button></div>
+    <div id="profile-links"></div>
+    <div class="side-bottom">
+      <a data-page="admins" id="admins-link" class="hidden">👥 Admins</a>
+      <a data-page="logs">📜 Logs</a>
+      <a data-page="settings">⚙️ Settings</a>
+      <div id="me" class="me"></div>
+      <a id="logout">⏻ ออกจากระบบ</a>
+    </div>
+  </nav>
+  <div class="content">
+    <main id="main"></main>
+    <footer class="credit">Arma Forge — Arma 3 server manager for Windows and Linux · ทำโดย Arawan Special Force (A.W.S.F.)</footer>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+</body>
+</html>

@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import osdep, auth, importer, jobs, missions, mods, profiles, publicapi, scoreboard, settings, steam, steamauth
+from . import osdep, auth, autoupdate, importer, jobs, missions, mods, profiles, publicapi, scoreboard, settings, steam, steamauth
 from .util import DATA, STATIC, load_json, log, log_since, save_json
 
 WEB_FILE = DATA / "web.json"
@@ -294,6 +294,45 @@ def api_mods_import(h, body, q):
 @route("POST", "/api/mods/check-updates")
 def api_mods_check(h, body, q):
     return {"outdated": mods.check_updates()}
+
+
+@route("GET", "/api/mods/auto-update")
+def api_autoupdate(h, body, q):
+    return autoupdate.public()
+
+
+@route("PUT", "/api/mods/auto-update")
+def api_autoupdate_put(h, body, q):
+    try:
+        r = autoupdate.update(body)
+    except (ValueError, TypeError) as e:
+        raise ApiError(str(e))
+    log(f"Mod auto-update settings changed by {h.session['user']}")
+    return r
+
+
+@route("POST", "/api/mods/auto-update/run")
+def api_autoupdate_run(h, body, q):
+    if autoupdate.public()["pending"]:
+        raise ApiError("มีงานอัปเดตค้างอยู่แล้ว (รอรีสตาร์ท/กำลังโหลด)")
+    autoupdate.run_now()
+    log(f"Mod auto-update check started by {h.session['user']}")
+    return {"ok": True}
+
+
+@route("POST", "/api/mods/auto-update/cancel")
+def api_autoupdate_cancel(h, body, q):
+    log(f"Pending mod auto-update cancelled by {h.session['user']}")
+    return autoupdate.cancel()
+
+
+@route("POST", "/api/mods/auto-update/test")
+def api_autoupdate_test(h, body, q):
+    try:
+        autoupdate.test_webhook()
+    except RuntimeError as e:
+        raise ApiError(str(e))
+    return {"ok": True}
 
 
 @route("POST", "/api/mods/download")
@@ -850,6 +889,7 @@ def serve():
     if settings.get().get("check_mod_updates_on_start"):
         threading.Thread(target=mods.check_updates, daemon=True).start()
     scoreboard.start()
+    autoupdate.start()
     startup_banner(cfg, scheme)
     try:
         httpd.serve_forever()

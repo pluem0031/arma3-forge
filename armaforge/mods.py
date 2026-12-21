@@ -190,7 +190,58 @@ def _after_download(ids):
     return done
 
 
-def download(ids, purge=False, guard_code=""):
+def staged(ids):
+    """Workshop ids whose fresh SteamCMD download is still waiting in the workshop content folder."""
+    try:
+        base = steam.workshop_content_dir()
+    except RuntimeError:
+        return []
+    return [str(i) for i in ids if (base / str(i)).is_dir() and any((base / str(i)).iterdir())]
+
+
+def install_staged(ids, emit=None):
+    """Move downloaded copies into <staging>/<id>. Only call when no running server uses these mods.
+    The old folder is renamed aside first, so a failed move leaves the old version working."""
+    emit = emit or log
+    ids = staged(ids)
+    if not ids:
+        return []
+    base = steam.workshop_content_dir()
+    staging = Path(settings.get()["mod_staging_dir"])
+    details = steam.workshop_details(ids)
+    now, done = int(time.time()), []
+    with _lock:
+        mods = _load()
+        for m in mods:
+            if m["id"] not in ids:
+                continue
+            src, p = base / m["id"], staging / m["id"]
+            old = p.with_name(p.name + ".old")
+            unlink(m)
+            try:
+                if old.exists():
+                    shutil.rmtree(old, ignore_errors=True)
+                if p.exists():
+                    os.replace(p, old)
+                os.replace(src, p)
+            except OSError as e:
+                if old.exists() and not p.exists():
+                    os.replace(old, p)
+                emit(f"!!  {m['name']} ({m['id']}) could not be installed: {e}")
+                continue
+            shutil.rmtree(old, ignore_errors=True)
+            d = details.get(m["id"], {})
+            m["path"] = str(p)
+            m["steam_updated"] = d.get("time_updated", m.get("steam_updated", 0))
+            m["installed_updated"] = m["steam_updated"] or now
+            m["size"] = dir_size(p)
+            done.append(m["id"])
+            emit(f"Installed update: {m['name']} ({m['id']})")
+        _save(mods)
+    return done
+
+
+def download(ids, purge=False, guard_code="", on_exit=None):
     ids = [str(i) for i in ids]
     with _lock:
         mods = {m["id"]: m for m in _load()}
@@ -203,7 +254,7 @@ def download(ids, purge=False, guard_code=""):
             unlink(m)
             if m.get("path") and Path(m["path"]).is_dir():
                 shutil.rmtree(m["path"], ignore_errors=True)
-    return steam.download_workshop(ids, _after_download(ids), guard_code)
+    return steam.download_workshop(ids, on_exit or _after_download(ids), guard_code)
 
 
 def check_updates():

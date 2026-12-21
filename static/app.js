@@ -220,6 +220,46 @@ async function pageMods() {
   const localPath = h("input", { placeholder: "D:\\mods\\@MyMod" });
   const presetFile = h("input", { type: "file", accept: ".html,.htm", class: "hidden" });
   const runJob = async (fn, msg) => { const r = await act(fn, msg); if (r && (r.job || r.id)) con.c.attach(r.job || r); load(); };
+  const autoBox = h("div", { class: "card" });
+  let autoDirty = false; const dirtyAuto = () => { autoDirty = true; };
+  async function renderAuto() {
+    const a = await api("GET", "/api/mods/auto-update").catch(() => null);
+    if (!a) return;
+    autoDirty = false;
+    const form = { enabled: a.enabled, check_time: a.check_time, empty_minutes: a.empty_minutes, webhook: "" };
+    const hookNote = a.has_webhook ? "ใช้ webhook ที่ตั้งไว้ในการ์ดนี้"
+      : a.scoreboard_webhook ? "ยังไม่ได้ใส่ในการ์ดนี้ → ใช้ webhook เดียวกับหน้า 🏆 Scoreboard"
+      : "⚠️ ยังไม่มี webhook: ใส่ลิงก์ในช่องนี้ (หรือที่หน้า 🏆 Scoreboard) ไม่งั้นจะไม่มีแจ้งเตือนเข้า Discord";
+    let pend = null;
+    const p = a.pending;
+    if (p) {
+      const srv = p.servers.map((s) => `${s.name} (${!s.running ? "ปิดอยู่" : s.players == null ? "ยังเช็กไม่ได้" : s.players + " คนออนไลน์"})`).join(", ");
+      pend = h("div", { class: "row" },
+        h("span", { class: "badge warn" }, p.stage === "downloading" ? "กำลังโหลดม็อด" : "รอเซิร์ฟว่างแล้วรีสตาร์ท"),
+        h("span", {}, `${p.mods.join(", ")}${srv ? " · " + srv : ""}`), h("span", { class: "spacer" }),
+        h("button", { class: "danger", onclick: async () => { if (confirm("ยกเลิกงานอัปเดตที่ค้าง? (ไฟล์ที่โหลดแล้วยังอยู่ กด ⟳ Update all ทีหลังได้)") && await act(() => api("POST", "/api/mods/auto-update/cancel"), "ยกเลิกแล้ว")) renderAuto(); } }, "ยกเลิก"));
+    }
+    autoBox.replaceChildren(h("h3", {}, "⏰ อัปเดตม็อดอัตโนมัติ"),
+      h("p", { class: "muted" }, "เช็ก Steam Workshop วันละครั้งตามเวลาที่ตั้ง ถ้ามีม็อดอัปเดตจะโหลดให้ แล้วรอจนเซิร์ฟที่ใช้ม็อดนั้นไม่มีผู้เล่นออนไลน์ค่อยรีสตาร์ท พร้อมแจ้งเข้า Discord ว่าม็อดไหนอัปเดต · ม็อดที่ไม่มีเซิร์ฟไหนเปิดใช้อยู่จะติดตั้งทันทีโดยไม่ต้องรีสตาร์ท"),
+      h("div", { class: "grid" },
+        field(form, ["enabled", "เปิดอัปเดตอัตโนมัติทุกวัน", "bool", { wide: true }], dirtyAuto),
+        field(form, ["check_time", "เวลาเช็ก (HH:MM เวลาเครื่องนี้)", "text", { placeholder: "05:00" }], dirtyAuto),
+        field(form, ["empty_minutes", "เซิร์ฟต้องว่างต่อเนื่องกี่นาทีก่อนรีสตาร์ท", "number", { step: 1 }], dirtyAuto),
+        field(form, ["webhook", "Discord webhook URL สำหรับแจ้งอัปเดตม็อด", "password", { wide: true,
+          placeholder: a.has_webhook ? "•••••• ตั้งไว้แล้ว (เว้นว่าง = ใช้อันเดิม)" : "https://discord.com/api/webhooks/... (เว้นว่าง = ใช้ของหน้า Scoreboard)",
+          help: hookNote + " · Discord: ตั้งค่าห้อง → Integrations → Webhooks → New Webhook → Copy Webhook URL" }], dirtyAuto)),
+      h("div", { class: "row" },
+        h("button", { class: "primary", onclick: async () => {
+          const body = { ...form }; if (!body.webhook) delete body.webhook;
+          if (await act(() => api("PUT", "/api/mods/auto-update", body), "บันทึกแล้ว")) renderAuto();
+        } }, "💾 Save"),
+        h("button", { onclick: async () => { if (await act(() => api("POST", "/api/mods/auto-update/run"), "เริ่มเช็กอัปเดตแล้ว ดูผลที่บรรทัดด้านล่าง")) setTimeout(() => { renderAuto(); load(); }, 4000); } }, "🔎 เช็กตอนนี้"),
+        h("button", { onclick: () => act(() => api("POST", "/api/mods/auto-update/test"), "ส่งข้อความทดสอบเข้า Discord แล้ว") }, "🔔 ทดสอบแจ้งเตือน"),
+        h("span", { class: "spacer" }),
+        h("span", { class: "muted" }, a.last_check ? `เช็กล่าสุด ${fmtDate(a.last_check)}: ${a.last_result}` : "ยังไม่เคยเช็ก")),
+      pend);
+  }
+  every(15000, () => { if (!autoDirty && !autoBox.contains(document.activeElement)) renderAuto(); });
   presetFile.onchange = async () => {
     const f = presetFile.files[0]; if (!f) return;
     const html = await f.text();
@@ -240,7 +280,7 @@ async function pageMods() {
         h("button", { class: "danger", onclick: () => confirm("ลบม็อดที่ไม่มีโปรไฟล์ไหนใช้ (รวมไฟล์)?") && runJob(() => api("POST", "/api/mods/purge-unused"), (r) => `ลบ ${r.removed.length} ม็อด`) }, "🧹 Purge unused"),
         h("button", { class: "danger", onclick: () => confirm("ลบ Workshop mods ทั้งหมดแล้วโหลดใหม่?") && runJob(() => api("POST", "/api/mods/download", { all: true, purge: true }), "เริ่มโหลดใหม่ทั้งหมด") }, "☢ Purge & reinstall all"),
         h("button", { class: "danger", onclick: () => confirm("ลบม็อดทั้งหมด (รวมไฟล์ Workshop)?") && runJob(() => api("POST", "/api/mods/delete", { all: true }), "ลบทั้งหมดแล้ว") }, "🗑 Delete all"))),
-    tableBox, con);
+    autoBox, tableBox, con);
   con.c = jobConsole(con);
   const statusCells = new Map(); // mod id -> { td, normal }
   let progJob = null;

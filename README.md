@@ -15,11 +15,24 @@
 </div>
 
 A self-hosted web panel to install and update an Arma 3 dedicated server with SteamCMD,
-manage Steam Workshop mods, server profiles, missions, and post mission scoreboards to Discord.
+manage Steam Workshop mods (with daily auto-update), server profiles, missions, and post mission scoreboards to Discord.
 Pure Python, no dependencies.
 
 หน้าเว็บสำหรับจัดการเซิร์ฟ Arma 3 รันได้ทั้ง Windows และ Linux ทำตามแนวทางของ [FASTER](https://github.com/Foxlider/FASTER) (ต้นฉบับใช้ GPL-3.0)
 เขียนด้วย Python ล้วน ไม่ต้องลงแพ็กเกจเพิ่ม (ใช้ Python 3.12 ขึ้นไป)
+
+## ฟีเจอร์
+- 🖥️ **ติดตั้งและอัปเดตเซิร์ฟ Arma 3** ผ่าน SteamCMD จากหน้าเว็บ เลือก branch ได้ (stable, creatordlc, contact, profiling หรือกำหนดเอง) รองรับ Steam Guard และดูผลการทำงานสดๆ
+- 🧩 **จัดการม็อด Steam Workshop** เพิ่มด้วย ID หรือลิงก์ นำเข้า preset (.html) จาก Arma 3 Launcher ได้ เพิ่มม็อด local ได้ มีแถบแสดงความคืบหน้าตอนโหลด และปุ่มเช็ก/อัปเดตม็อด
+- ⏰ **อัปเดตม็อดอัตโนมัติทุกวัน** เช็ก Workshop ตามเวลาที่ตั้งแล้วโหลดม็อดที่อัปเดตให้เอง รอจนเซิร์ฟที่ใช้ม็อดนั้นไม่มีผู้เล่นออนไลน์ค่อยรีสตาร์ท และแจ้งเข้า Discord ว่าม็อดไหนอัปเดต
+- ⚙️ **โปรไฟล์เซิร์ฟหลายตัว** ตั้งค่า server.cfg, basic.cfg, ความยาก, Headless Client และพารามิเตอร์การเปิดเซิร์ฟผ่านฟอร์ม หรือแก้ไฟล์ config เองก็ได้ เปิด/ปิดเซิร์ฟและดู RPT log จากหน้าเว็บ
+- 🗺️ **อัปโหลดมิชชั่น (.pbo)** จากเบราว์เซอร์ พร้อมแถบความคืบหน้า และถามก่อนเขียนทับไฟล์ชื่อซ้ำ
+- 📊 **หน้าสถานะเซิร์ฟ** แสดงชื่อเซิร์ฟ แมพ จำนวนผู้เล่น และเวลาที่เปิดมาแล้ว
+- 🏆 **ส่งสกอร์บอร์ดเข้า Discord** อัตโนมัติเมื่อจบมิชชั่น อ่านจาก server log (ใช้ไฟล์ OCAP สำรองถ้าไม่มีใน log) เป็นการ์ดสีสันอ่านง่าย
+- 🔐 **ล็อกอินด้วย Steam** เฉพาะ SteamID ที่อยู่ในรายชื่อแอดมิน มีรหัสผ่านสำรองของเจ้าของ และหน้าตั้งค่าครั้งแรกที่ต้องใช้ Setup code
+- 🤖 **API สาธารณะสำหรับบอท** (อ่านอย่างเดียว) ดูสถานะเซิร์ฟ ผู้เล่น และม็อดที่ใช้อยู่ ใช้ API key ได้ถ้าบอทอยู่คนละเครื่อง
+- 📥 **นำเข้าข้อมูลจาก FASTER** ทั้งการตั้งค่า รายการม็อด และโปรไฟล์เซิร์ฟ
+- 🐧 **รันได้ทั้ง Windows และ Linux/VPS** มีสคริปต์ให้เปิดเองตอนบูต (Windows และ systemd บน Linux)
 
 ```
 git clone https://github.com/pluem0031/arma3-forge.git
@@ -88,9 +101,13 @@ localhost และโดเมนที่ใส่ไว้ใน Settings > W
 |---|---|
 | Server Status | ดูสถานะเซิร์ฟทุกตัว จำนวนผู้เล่น แมพ เวลาที่เปิดมาแล้ว ปุ่มเปิด/ปิดเซิร์ฟ |
 | Steam Updater | ติดตั้ง SteamCMD, ล็อกอิน Steam (รองรับ Steam Guard), ติดตั้งหรืออัปเดตเซิร์ฟ (เลือก branch ได้) และดูผลการทำงานสด ๆ |
-| Arma Mods | เพิ่มม็อดจาก Workshop หรือม็อด local, นำเข้า preset ของ Launcher, เช็ก/อัปเดตม็อด, Purge & reinstall, ลบม็อดที่ไม่ได้ใช้ |
+| Arma Mods | เพิ่มม็อดจาก Workshop หรือม็อด local, นำเข้า preset ของ Launcher, เช็ก/อัปเดตม็อด, ตั้งอัปเดตอัตโนมัติรายวัน, Purge & reinstall, ลบม็อดที่ไม่ได้ใช้ |
+| Missions | อัปโหลดไฟล์มิชชั่น `.pbo` เข้าโฟลเดอร์ `mpmissions` |
+| Scoreboard | ตั้ง Discord webhook และส่งสกอร์บอร์ดเมื่อจบมิชชั่น (อัตโนมัติ หรือกดส่งเอง) |
 | Profiles | แท็บ Profile / Mods / Missions / Server / Performance / Config files / Server log (RPT) |
-| Settings | นำเข้าข้อมูลจาก FASTER และตั้งโฟลเดอร์ม็อด local |
+| Admins | เพิ่ม/ลบแอดมินด้วย SteamID (เจ้าของเท่านั้น) |
+| Logs | ดู log ของโปรแกรม |
+| Settings | นำเข้าข้อมูลจาก FASTER, ตั้งโฟลเดอร์ม็อด local, พอร์ต/โดเมนของเว็บ และ Public API key |
 
 - **Save** สร้างไฟล์ `Servers\_<id>\server_config.cfg`, `server_basic.cfg` และ `users\_<id>\_<id>.Arma3Profile` (ใช้โครงสร้างเดียวกับ FASTER)
 - **Launch** เปิดเซิร์ฟด้วยไฟล์ที่ Save ไว้ล่าสุด สร้างลิงก์ `@ม็อด` เข้าโฟลเดอร์เซิร์ฟ และเปิด Headless Client ด้วยถ้าตั้งไว้
@@ -112,6 +129,8 @@ localhost และโดเมนที่ใส่ไว้ใน Settings > W
 - `mods.json`: รายการม็อด
 - `profiles\*.json`: โปรไฟล์เซิร์ฟ
 - `auth.json`: บัญชีแอดมิน
+- `scoreboard.json`: ตั้งค่าสกอร์บอร์ด Discord (webhook เก็บแบบเข้ารหัส)
+- `autoupdate.json`: ตั้งค่าและงานค้างของการอัปเดตม็อดอัตโนมัติ (webhook เก็บแบบเข้ารหัส)
 - `web.json`: พอร์ต, address ที่ฟัง, โดเมน, HTTPS และ hash ของ Public API key (แก้ได้จากหน้า Settings)
 - `arma-forge.log`: log ของโปรแกรม
 

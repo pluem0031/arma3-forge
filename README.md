@@ -1,10 +1,22 @@
+<div align="center">
+
+<img src="docs/arawan_11zon.png" alt="Arawan Special Force (A.W.S.F.)" width="200">
+
 # Arma Forge
 
-**Arma 3 server manager for Windows and Linux** — a self-hosted web panel to install and update an
-Arma 3 dedicated server with SteamCMD, manage Steam Workshop mods, server profiles, missions,
-and post mission scoreboards to Discord. Pure Python, no dependencies.
+### by Arawan Special Force (A.W.S.F.)
 
-Made by **Arawan Special Force (A.W.S.F.)**
+**Arma 3 server manager for Windows and Linux**
+
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+![Windows | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-informational)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB)
+
+</div>
+
+A self-hosted web panel to install and update an Arma 3 dedicated server with SteamCMD,
+manage Steam Workshop mods, server profiles, missions, and post mission scoreboards to Discord.
+Pure Python, no dependencies.
 
 หน้าเว็บสำหรับจัดการเซิร์ฟ Arma 3 รันได้ทั้ง Windows และ Linux ทำตามแนวทางของ [FASTER](https://github.com/Foxlider/FASTER) (ต้นฉบับใช้ GPL-3.0)
 เขียนด้วย Python ล้วน ไม่ต้องลงแพ็กเกจเพิ่ม (ใช้ Python 3.12 ขึ้นไป)
@@ -104,7 +116,8 @@ localhost และโดเมนที่ใส่ไว้ใน Settings > W
 - `arma-forge.log`: log ของโปรแกรม
 
 ## เครดิต
-Arma Forge ทำโดย **Arawan Special Force (A.W.S.F.)**
+Arma Forge สร้างและดูแลโดย **Arawan Special Force (A.W.S.F.)**
+
 แนวทางการทำงานและโครงสร้างไฟล์เซิร์ฟอ้างอิงจาก [FASTER](https://github.com/Foxlider/FASTER) โดย Foxlider (GPL-3.0)
 
 ## License

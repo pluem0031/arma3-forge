@@ -10,6 +10,13 @@ from . import a2s, configgen, mods, osdep, settings
 from .util import DATA, load_json, log, pid_alive, save_json
 
 PROFILES_DIR = DATA / "profiles"
+
+# Only these server binaries may be started. A profile can name nothing else, so nobody can make
+# Launch run another program (e.g. C:\\Windows\\System32\\cmd.exe) through the "executable" field.
+ALLOWED_EXES = ("arma3server_x64.exe", "arma3server.exe", "arma3serverprofiling_x64.exe")
+ALLOWED_EXES_LINUX = ("arma3server_x64", "arma3server")
+# Profile fields that decide what runs on this PC: only the owner may change them.
+OWNER_ONLY_FIELDS = (("executable",), ("launch", "extra_args"))
 RUNTIME_FILE = DATA / "runtime.json"
 _lock = threading.RLock()
 
@@ -67,6 +74,30 @@ DEFAULT_PROFILE = {
 }
 
 
+def check_executable(name):
+    """Return the allowed server file name, or raise ValueError. A bare file name only, no folders."""
+    name = str(name or "").strip()
+    allowed = ALLOWED_EXES + (() if osdep.IS_WIN else ALLOWED_EXES_LINUX)
+    for a in allowed:
+        if name.lower() == a.lower():
+            return a
+    raise ValueError("Server File ต้องเป็น " + " หรือ ".join(allowed) + " เท่านั้น")
+
+
+def owner_field_changes(pid, data):
+    """Names of owner-only fields that this update would change (empty list = none)."""
+    cur = get(pid)
+    changed = []
+    for path in OWNER_ONLY_FIELDS:
+        new, old = data, cur
+        for k in path:
+            new = new.get(k) if isinstance(new, dict) else None
+            old = old.get(k) if isinstance(old, dict) else None
+        if new is not None and str(new).strip() != str(old or "").strip():
+            changed.append(".".join(path))
+    return changed
+
+
 def _merge(base, override):
     out = copy.deepcopy(base)
     for k, v in (override or {}).items():
@@ -116,6 +147,8 @@ def update(pid, data):
     with _lock:
         p = get(pid)
         data = {k: v for k, v in data.items() if k in DEFAULT_PROFILE}
+        if "executable" in data:
+            data["executable"] = check_executable(data["executable"])
         p = _merge(p, data)
         if "mods" in data:
             p["mods"] = data["mods"]
@@ -222,7 +255,11 @@ def launch(pid):
         p = get(pid)
         s = settings.get()
         arma = Path(s["arma_dir"] or ".")
-        exe = osdep.server_exe(arma, p.get("executable"))
+        try:  # also catches profiles saved before this check existed, or edited by hand / imported
+            exe_name = check_executable(p.get("executable") or osdep.DEFAULT_SERVER_EXE)
+        except ValueError as e:
+            raise RuntimeError(f"{e} - แก้ช่อง Server File ในโปรไฟล์ก่อน (โปรไฟล์นี้ตั้งไว้เป็น '{p.get('executable')}')")
+        exe = osdep.server_exe(arma, exe_name)
         if not exe.exists():
             raise RuntimeError(f"Server executable not found: {exe}. Install the server on the Steam Updater page.")
         d = profile_dir(p)
@@ -240,6 +277,8 @@ def launch(pid):
             mods.link(m)
         args = configgen.server_args(p, d, mods_by_id, dir_name(p))
         args[0] = str(exe)
+        if exe.resolve().parent != arma.resolve():
+            raise RuntimeError(f"Server executable must be inside the Arma 3 folder: {exe}")
         log("Launching: " + subprocess.list2cmdline(args))
         proc = _spawn(args, arma, d)
         hc_pids = []

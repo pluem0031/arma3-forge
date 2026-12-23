@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import osdep, auth, autoupdate, importer, jobs, missions, mods, profiles, publicapi, scoreboard, settings, steam, steamauth
+from . import osdep, auth, autoupdate, importer, jobs, missions, mods, profiles, publicapi, scoreboard, selfupdate, settings, steam, steamauth
 from .util import DATA, STATIC, load_json, log, log_since, save_json
 
 WEB_FILE = DATA / "web.json"
@@ -50,9 +50,19 @@ def api_me(h, body, q):
             "platform": "windows" if osdep.IS_WIN else "linux"}
 
 
-def owner_only(h):
+def owner_only(h, what="manage admins"):
     if h.session["role"] != "owner":
-        raise ApiError("Only the owner can manage admins.", 403)
+        raise ApiError(f"Only the owner can {what}.", 403)
+
+
+def guard_profile(h, pid, data):
+    """Admins may edit profiles, but not the fields that decide which program runs on this PC."""
+    if h.session["role"] == "owner" or not isinstance(data, dict):
+        return
+    changed = profiles.owner_field_changes(pid, data)
+    if changed:
+        log(f"Blocked: admin {h.session['user']} tried to change {', '.join(changed)} of profile {pid}", "WARN")
+        raise ApiError("เฉพาะเจ้าของเท่านั้นที่แก้ได้: " + ", ".join(changed), 403)
 
 
 # ---- admins (owner only)
@@ -121,6 +131,7 @@ def api_settings(h, body, q):
 
 @route("PUT", "/api/settings")
 def api_settings_put(h, body, q):
+    owner_only(h, "change Settings (paths, Steam account)")
     return settings.update(body)
 
 
@@ -388,6 +399,7 @@ def api_profile(h, body, q, pid):
 
 @route("PUT", "/api/profiles/(?P<pid>[a-f0-9]+)")
 def api_profile_put(h, body, q, pid):
+    guard_profile(h, pid, body)
     return profiles.update(pid, body)
 
 
@@ -405,6 +417,7 @@ def api_profile_preview(h, body, q, pid):
 @route("POST", "/api/profiles/(?P<pid>[a-f0-9]+)/save")
 def api_profile_save(h, body, q, pid):
     if body.get("profile"):
+        guard_profile(h, pid, body["profile"])
         profiles.update(pid, body["profile"])
     return {"dir": profiles.write_files(pid), "preview": profiles.preview(pid)}
 
@@ -493,7 +506,26 @@ def api_import_find(h, body, q):
 
 @route("POST", "/api/import/faster")
 def api_import_faster(h, body, q):
+    owner_only(h, "import FASTER settings")  # it overwrites Settings and profiles
     return importer.run(body.get("path") or None, overwrite=bool(body.get("overwrite")))
+
+
+# ---- Arma Forge self-update (source fixed to the GitHub repo in selfupdate.py)
+@route("GET", "/api/selfupdate")
+def api_selfupdate(h, body, q):
+    return selfupdate.status()
+
+
+@route("POST", "/api/selfupdate/check")
+def api_selfupdate_check(h, body, q):
+    owner_only(h, "check for Arma Forge updates")
+    return selfupdate.check()
+
+
+@route("POST", "/api/selfupdate/apply")
+def api_selfupdate_apply(h, body, q):
+    owner_only(h, "update Arma Forge")
+    return selfupdate.apply(body.get("sha"), h.session["user"])
 
 
 @route("GET", "/api/log")
@@ -933,6 +965,7 @@ def serve():
         threading.Thread(target=check_on_start, daemon=True).start()
     scoreboard.start()
     autoupdate.start()
+    selfupdate.start()
     startup_banner(cfg, scheme)
     try:
         httpd.serve_forever()

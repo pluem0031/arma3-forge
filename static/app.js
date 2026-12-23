@@ -641,6 +641,51 @@ function webAccessCard() {
   return box;
 }
 
+// ------------------------------------------------------------------ Arma Forge self-update
+function updateCard() {
+  const box = h("div", { class: "card" }, h("h3", {}, "อัปเดต Arma Forge"), h("p", { class: "muted" }, "กำลังโหลด…"));
+  const short = (x) => x ? x.slice(0, 7) : "ไม่ทราบ";
+  async function waitBack() {
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      try { await api("GET", "/api/selfupdate"); location.reload(); return; } catch { /* still restarting */ }
+    }
+    toast("Arma Forge ยังไม่กลับมา ดู data\\service.log หรือเปิด start.bat ใหม่", true);
+  }
+  function render(u) {
+    const r = u.result || {};
+    const kids = [h("h3", {}, "อัปเดต Arma Forge"),
+      h("p", { class: "muted" }, `ดึงจาก github.com/${u.repo} เท่านั้น · ติดตั้งแบบ ${u.kind === "git" ? "git" : "zip"} · เวอร์ชันที่ใช้อยู่ ${short(u.local)}`)];
+    if (u.error) kids.push(h("p", { class: "error" }, u.error));
+    if (!u.checked) kids.push(h("p", {}, "ยังไม่ได้เช็ก"));
+    else if (r.status === "up_to_date") kids.push(h("p", {}, "✅ เป็นเวอร์ชันล่าสุดแล้ว"));
+    else if (r.status === "local_newer" || r.status === "diverged") kids.push(h("p", {}, "เครื่องนี้มีคอมมิตที่ยังไม่ได้ push ขึ้น GitHub จึงไม่อัปเดตทับให้"));
+    else if (r.status === "update") {
+      kids.push(h("p", {}, `🆕 มีเวอร์ชันใหม่ ${short(r.remote)}` + (r.behind ? ` (ใหม่กว่า ${r.behind} คอมมิต)` : "") + ` · ${r.remote_message || ""}`));
+      if (r.changes && r.changes.length) kids.push(h("ul", {}, r.changes.map((c) => h("li", {}, c))));
+      if (r.launcher_changed && r.launcher_changed.length)
+        kids.push(h("p", { class: "muted" }, "อัปเดตนี้แก้ไฟล์ " + r.launcher_changed.join(", ") + " ด้วย ต้องอัปเดตเองโดยปิด Arma Forge ก่อน"));
+      else if (me.role === "owner") kids.push(h("div", { class: "row" }, h("button", { class: "primary", onclick: async (e) => {
+        if (!confirm(`อัปเดต Arma Forge เป็น ${short(r.remote)} แล้วรีสตาร์ทหน้าแผงนี้? เซิร์ฟ Arma ที่รันอยู่จะไม่ถูกปิด`)) return;
+        e.target.disabled = true;
+        const res = await act(() => api("POST", "/api/selfupdate/apply", { sha: r.remote }), "อัปเดตแล้ว กำลังรีสตาร์ท…");
+        if (res) waitBack(); else e.target.disabled = false;
+      } }, "⬇ อัปเดตเลย")));
+    }
+    if (u.checked) kids.push(h("p", { class: "help" }, "เช็กล่าสุด " + fmtDate(u.checked)));
+    if (me.role === "owner") kids.push(h("div", { class: "row" }, h("button", { onclick: async (e) => {
+      e.target.disabled = true;
+      const n = await act(() => api("POST", "/api/selfupdate/check"));
+      e.target.disabled = false;
+      if (n) render(n);
+    } }, "🔄 เช็กอัปเดตตอนนี้")));
+    else kids.push(h("p", { class: "help" }, "เฉพาะเจ้าของเท่านั้นที่เช็กและกดอัปเดตได้"));
+    box.replaceChildren(...kids);
+  }
+  api("GET", "/api/selfupdate").then(render).catch((e) => box.replaceChildren(h("h3", {}, "อัปเดต Arma Forge"), h("p", { class: "error" }, e.message)));
+  return box;
+}
+
 async function pageSettings() {
   const s = await api("GET", "/api/settings");
   const folders = { text: (s.local_mod_folders || []).join("\n") };
@@ -663,6 +708,7 @@ async function pageSettings() {
       check_mod_updates_on_start: s.check_mod_updates_on_start,
       local_mod_folders: folders.text.split("\n").map((x) => x.trim()).filter(Boolean),
     }), "บันทึกแล้ว") }, "💾 Save")),
+    updateCard(),
     h("div", { class: "card" }, h("h3", {}, "About"),
       h("p", {}, "Arma Forge 0.1 — Arma 3 server manager for Windows and Linux · ทำโดย Arawan Special Force (A.W.S.F.) · ทำตามแนวทางของ FASTER (Foxlider/FASTER, GPL-3.0)"),
       h("p", { class: "muted" }, `HTTPS ตั้งได้ที่ data/web.json (certfile/keyfile) หรือใช้ reverse proxy · ตั้งรหัสเจ้าของใหม่ทางคอนโซลด้วย ${SETUP_PW()}`)));

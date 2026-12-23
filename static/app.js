@@ -722,7 +722,7 @@ async function pageScoreboard() {
     h("div", { class: "card" }, h("h3", {}, "ไฟล์ OCAP (สำรอง)"), ocapBox));
 }
 
-// ------------------------------------------------------------------ Missions (.pbo upload)
+// ------------------------------------------------------------------ Missions (.pbo upload / download)
 function uploadMission(file, overwrite, onProgress) {
   // XHR (not fetch) so we get upload progress; body is the raw file
   return new Promise((resolve, reject) => {
@@ -740,6 +740,11 @@ function uploadMission(file, overwrite, onProgress) {
     x.onerror = () => reject(new Error("อัปโหลดไม่สำเร็จ (การเชื่อมต่อขาด)"));
     x.send(file);
   });
+}
+
+function downloadMission(name) {
+  // plain link: the browser saves straight to disk and shows its own progress
+  h("a", { href: `/api/missions/download?name=${encodeURIComponent(name)}`, download: name }).click();
 }
 
 async function pageMissions() {
@@ -778,8 +783,9 @@ async function pageMissions() {
     listBox.append(h("div", { class: "card" }, h("h3", {}, `ไฟล์ใน MPMissions (${d.missions.length})`),
       h("p", { class: "help" }, d.dir),
       d.missions.length ? h("div", { class: "table-wrap" }, h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, "ไฟล์"), h("th", {}, "ขนาด"), h("th", {}, "แก้ไขล่าสุด"))),
-        h("tbody", {}, d.missions.map((m) => h("tr", {}, h("td", {}, m.name), h("td", {}, fmtSize(m.size)), h("td", { class: "muted" }, fmtDate(m.modified)))))))
+        h("thead", {}, h("tr", {}, h("th", {}, "ไฟล์"), h("th", {}, "ขนาด"), h("th", {}, "แก้ไขล่าสุด"), h("th", {}, ""))),
+        h("tbody", {}, d.missions.map((m) => h("tr", {}, h("td", {}, m.name), h("td", {}, fmtSize(m.size)), h("td", { class: "muted" }, fmtDate(m.modified)),
+          h("td", {}, h("button", { title: `ดาวน์โหลด ${m.name}`, onclick: () => downloadMission(m.name) }, "⬇ ดาวน์โหลด")))))))
         : h("p", { class: "muted" }, "ยังไม่มีไฟล์")));
   }
   await act(load);

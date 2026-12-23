@@ -12,7 +12,7 @@ import traceback
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from . import osdep, auth, autoupdate, importer, jobs, missions, mods, profiles, publicapi, scoreboard, settings, steam, steamauth
 from .util import DATA, STATIC, load_json, log, log_since, save_json
@@ -456,6 +456,16 @@ def api_mission_files(h, body, q):
     return missions.listing()
 
 
+@route("GET", "/api/missions/download")
+def api_mission_download(h, body, q):
+    try:
+        f = missions.find(q.get("name", [""])[0])
+    except FileNotFoundError as e:
+        raise ApiError(str(e), 404)
+    log(f"{h.session['user']} downloaded mission {f.name}")
+    return f  # a Path is streamed as a file download
+
+
 @route("POST", "/api/missions/upload")
 def api_mission_upload(h, body, q):
     # raw file body (not JSON); name + overwrite come in the query string
@@ -518,6 +528,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+
+    def _send_file(self, path):
+        """Stream a file as a download, in chunks so big files don't fill the RAM."""
+        with open(path, "rb") as fh:  # errors up to here still become a normal JSON error
+            left = os.fstat(fh.fileno()).st_size
+            ascii_name = re.sub(r'[^A-Za-z0-9 _.\-]', "_", path.name)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(left))
+            self.send_header("Content-Disposition",
+                             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(path.name, safe='')}")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while left:
+                    chunk = fh.read(min(256 * 1024, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except OSError:  # browser cancelled; headers are out, so no error page can follow
+                pass
+            if left:
+                self.close_connection = True
 
     def _token(self):
         c = cookies.SimpleCookie(self.headers.get("Cookie", ""))
@@ -596,7 +631,10 @@ class Handler(BaseHTTPRequestHandler):
                         if method != "GET":  # audit trail: who did what
                             s = self.session
                             log(f"[{s['role']}] {s['user']} ({s.get('steamid') or s['method']}) -> {method} {path}")
-                        return self._send(200, fn(self, body, q, **mt.groupdict()))
+                        result = fn(self, body, q, **mt.groupdict())
+                        if isinstance(result, Path):
+                            return self._send_file(result)
+                        return self._send(200, result)
             raise ApiError("not found", 404)
         except ApiError as e:
             self._send(e.code, {"error": str(e)})

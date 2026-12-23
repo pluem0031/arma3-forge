@@ -1,4 +1,4 @@
-"""Mission files (.pbo) in the server's MPMissions folder: list + upload."""
+"""Mission files (.pbo) in the server's MPMissions folder: list, upload, download."""
 import os
 import re
 import shutil
@@ -53,6 +53,15 @@ def listing():
             out.append({"name": f.name, "size": st.st_size, "modified": int(st.st_mtime)})
     out.sort(key=lambda x: x["name"].lower())
     return {"dir": str(d), "max_upload": MAX_UPLOAD, "missions": out}
+
+
+def find(name):
+    """Path of an existing mission. The name is only compared with the files that are really in the
+    folder, never joined into a path, so it can't point anywhere else."""
+    for f in mission_dir().iterdir():
+        if f.name == name and f.suffix.lower() == ".pbo" and f.is_file() and not f.is_symlink():
+            return f
+    raise FileNotFoundError("ไม่พบไฟล์มิชชั่นนี้ (อาจถูกลบหรือเปลี่ยนชื่อไปแล้ว)")
 
 
 def save(name, stream, length, overwrite, who):

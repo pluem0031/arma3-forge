@@ -1,9 +1,11 @@
 """SteamCMD install, Arma 3 server install/update, Workshop downloads, Steam Web API."""
+import http.client
 import io
 import json
 import os
 import subprocess
 import tarfile
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -139,8 +141,10 @@ def download_workshop(ids, on_exit, guard_code=""):
     return job
 
 
-def workshop_details(ids):
-    """Return {id: details} from the public Steam Web API (no key needed)."""
+def workshop_details(ids, strict=False):
+    """Return {id: details} from the public Steam Web API (no key needed).
+    Each request is tried 3 times. If Steam still can't be reached, strict=True raises RuntimeError
+    (so "no answer" is never mistaken for "no updates"); otherwise those ids are left out."""
     ids = [str(i) for i in ids]
     out = {}
     for start in range(0, len(ids), 100):
@@ -149,11 +153,19 @@ def workshop_details(ids):
         for n, i in enumerate(batch):
             form[f"publishedfileids[{n}]"] = i
         body = urllib.parse.urlencode(form).encode()
-        try:
-            with urllib.request.urlopen(urllib.request.Request(DETAILS_URL, data=body), timeout=20) as r:
-                data = json.load(r)
-        except OSError as e:
-            log(f"Steam Web API error: {e}", "WARN")
+        data = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(DETAILS_URL, data=body), timeout=20) as r:
+                    data = json.load(r)
+                break
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                log(f"Steam Web API error (try {attempt + 1}/3): {e}", "WARN")
+                if attempt < 2:
+                    time.sleep(2)
+        if data is None:
+            if strict:
+                raise RuntimeError("ติดต่อ Steam ไม่ได้ จึงยังไม่รู้ว่ามีม็อดอัปเดตหรือไม่ ลองใหม่อีกครั้งภายหลัง")
             continue
         for d in data.get("response", {}).get("publishedfiledetails", []):
             out[str(d.get("publishedfileid"))] = d

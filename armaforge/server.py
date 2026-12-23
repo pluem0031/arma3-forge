@@ -887,7 +887,12 @@ def serve():
         Handler.secure = True
         scheme = "https"
     if settings.get().get("check_mod_updates_on_start"):
-        threading.Thread(target=mods.check_updates, daemon=True).start()
+        def check_on_start():
+            try:
+                mods.check_updates()
+            except RuntimeError as e:
+                log(f"Mod update check on start failed: {e}", "WARN")
+        threading.Thread(target=check_on_start, daemon=True).start()
     scoreboard.start()
     autoupdate.start()
     startup_banner(cfg, scheme)

@@ -258,10 +258,12 @@ def download(ids, purge=False, guard_code="", on_exit=None):
 
 
 def check_updates():
+    """Ids of mods that changed on Steam. Raises RuntimeError when Steam can't be reached."""
+    with _lock:
+        steam_ids = [m["id"] for m in _load() if m["type"] == "steam"]
+    details = steam.workshop_details(steam_ids, strict=True)  # network: don't hold the lock
     with _lock:
         mods = _load()
-        steam_ids = [m["id"] for m in mods if m["type"] == "steam"]
-        details = steam.workshop_details(steam_ids)
         outdated = []
         for m in mods:
             d = details.get(m["id"])

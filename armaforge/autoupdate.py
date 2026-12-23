@@ -123,7 +123,14 @@ def _start_download(manual=False):
     s = _state()
     if s.get("pending"):
         return "มีงานอัปเดตค้างอยู่แล้ว"
-    outdated = mods.check_updates()
+    try:
+        outdated = mods.check_updates()
+    except RuntimeError as e:  # Steam unreachable: today's check has not been done, try again soon
+        _mem["retry_at"] = time.time() + 600
+        msg = "เช็กไม่สำเร็จ: ติดต่อ Steam ไม่ได้" + (" จะลองใหม่ใน 10 นาที" if s["enabled"] and _due(s) else "")
+        _set(last_check=time.time(), last_result=msg)
+        log(f"Auto-update: check failed: {e}", "WARN")
+        return msg
     by_id = {m["id"]: m for m in mods.all_mods()}
     ids = [i for i in outdated if by_id.get(i, {}).get("installed") and i not in mods.staged([i])]
     already = [i for i in outdated if by_id.get(i, {}).get("installed") and i in mods.staged([i])]

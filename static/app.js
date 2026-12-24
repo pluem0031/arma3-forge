@@ -500,6 +500,7 @@ async function pageProfile(pid) {
         h("div", { class: "row" },
           h("button", { onclick: () => act(() => api("POST", `/api/profiles/${pid}/keys/copy`), (r) => `คัดลอก ${r.copied.length} key ไปที่ keys/`) }, "🔑 Copy Mods keys"),
           h("button", { class: "danger", onclick: () => confirm("ลบทุก .bikey ยกเว้น a3.bikey?") && act(() => api("POST", "/api/keys/clear"), (r) => `ลบ ${r.removed.length} key`) }, "Clear Keys"),
+          h("span", { class: "muted" }, "กด Launch แล้วจะคัดลอก key ให้เอง (เมื่อเปิด verifySignatures)"),
           h("label", { class: "check" }, "Import Launcher preset →", h("input", { type: "file", accept: ".html", onchange: async (ev) => {
             const f = ev.target.files[0]; if (!f) return;
             if (dirty) await doSave();

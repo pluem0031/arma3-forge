@@ -344,6 +344,28 @@ def copy_keys(mod_ids):
     return copied
 
 
+def ensure_keys(mod_list):
+    """Before launch: put the keys of these mods in <arma>/keys, or the server kicks players for them
+    ("not signed by a key accepted by this server"). Only adds or refreshes files, never removes any.
+    Keys under a mod's "optionals" folder are left out: those parts are not loaded, and accepting them
+    is a choice (the Copy Mods keys button still copies them). Returns (copied, mods without a key)."""
+    keys_dir = Path((settings.get().get("arma_dir") or "").strip()) / "keys"
+    keys_dir.mkdir(parents=True, exist_ok=True)
+    copied, no_key = [], []
+    for m in mod_list:
+        root = Path(m["path"])
+        found = [k for k in mod_keys(m)
+                 if "optionals" not in (x.lower() for x in k.relative_to(root).parts)]
+        if not found:
+            no_key.append(m["name"])
+        for k in found:
+            dst = keys_dir / k.name
+            if not dst.is_file() or dst.read_bytes() != k.read_bytes():
+                shutil.copy2(k, dst)
+                copied.append(k.name)
+    return copied, no_key
+
+
 def clear_keys():
     arma = (settings.get().get("arma_dir") or "").strip()
     keys_dir = Path(arma) / "keys"

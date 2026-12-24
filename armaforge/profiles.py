@@ -1,5 +1,6 @@
 """Server profiles: settings, config file generation, launch/stop, RPT logs."""
 import copy
+import re
 import subprocess
 import threading
 import time
@@ -249,6 +250,26 @@ def _spawn(args, arma, log_dir):
                                 stderr=subprocess.STDOUT, start_new_session=True)
 
 
+def _prepare_keys(p, cfg_text, mods_by_id):
+    """Copy the keys of the mods players join with. Not needed when signatures are not checked."""
+    checks = re.findall(r"^[ \t]*verifySignatures[ \t]*=[ \t]*(\d+)", cfg_text, re.I | re.M)
+    if checks and int(checks[-1]) == 0:
+        return
+    wanted = [mods_by_id[e["id"]] for e in p["mods"]
+              if e["id"] in mods_by_id and (e.get("client") or e.get("opt"))]
+    wanted = [m for m in wanted if m.get("path") and Path(m["path"]).is_dir()]
+    try:
+        copied, no_key = mods.ensure_keys(wanted)
+    except OSError as e:  # the server can still start, so do not block the launch
+        log(f"Could not copy mod keys: {e}", "WARN")
+        return
+    if copied:
+        log(f"Copied {len(copied)} mod key(s) to keys/: " + ", ".join(copied))
+    if no_key:
+        log("verifySignatures is on but these mods have no key, players using them will be kicked: "
+            + ", ".join(no_key), "WARN")
+
+
 def launch(pid):
     with _lock:
         if is_running(pid):
@@ -281,6 +302,7 @@ def launch(pid):
                                + " - ไปที่หน้า Arma Mods แล้วกดดาวน์โหลด หรือเอาติ๊กออกในแท็บ Mods ของโปรไฟล์")
         for m in enabled:
             mods.link(m)
+        _prepare_keys(p, wanted, mods_by_id)
         args = configgen.server_args(p, d, mods_by_id, dir_name(p))
         args[0] = str(exe)
         if exe.resolve().parent != arma.resolve():

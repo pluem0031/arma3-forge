@@ -2,7 +2,6 @@
 import os
 import re
 import shutil
-import subprocess
 import threading
 import time
 import uuid
@@ -28,6 +27,8 @@ def all_mods():
         mods = _load()
         for m in mods:
             m["installed"] = bool(m.get("path")) and Path(m["path"]).is_dir()
+            if m.get("staged_ok") and not staged([m["id"]]):
+                m.pop("staged_ok")  # the downloaded copy is gone
         return mods
 
 
@@ -41,8 +42,8 @@ def get(mod_id):
 def _unique_folder(mods, name, own_id=None):
     base = "@" + safe_name(name)
     folder, n = base, 2
-    taken = {m.get("folder") for m in mods if m["id"] != own_id}
-    while folder in taken:
+    taken = {str(m.get("folder")).lower() for m in mods if m["id"] != own_id}
+    while folder.lower() in taken:  # Windows: @ACE and @ace are the same folder
         folder = f"{base}_{n}"
         n += 1
     return folder
@@ -50,7 +51,9 @@ def _unique_folder(mods, name, own_id=None):
 
 def parse_ids(text):
     """Accept workshop IDs or URLs (…?id=123), separated by anything."""
-    ids = re.findall(r"(?:id=)?(\d{6,})", text or "")
+    ids = []
+    for word in re.split(r"[\s,;]+", str(text or "")):  # in a link only id= counts, not other numbers in it
+        ids += re.findall(r"[?&]id=(\d{6,})", word) or ([] if "://" in word else re.findall(r"\d{6,}", word))
     seen, out = set(), []
     for i in ids:
         if i not in seen:
@@ -88,14 +91,17 @@ def add_steam(ids):
 
 
 def add_local(path, name=""):
+    path = str(path or "").strip().strip('"').strip()
     p = Path(path)
+    if not path or not p.is_absolute():  # "" would be Arma Forge's own folder
+        raise RuntimeError("ใส่ path เต็มของโฟลเดอร์ม็อด เช่น D:\\mods\\@MyMod")
     if not p.is_dir():
         raise RuntimeError(f"Folder not found: {path}")
     with _lock:
         mods = _load()
         for m in mods:
             if m["type"] == "local" and Path(m["path"]) == p:
-                return m
+                return {**m, "existing": True}
         name = name or p.name.lstrip("@")
         m = {
             "id": "local_" + uuid.uuid4().hex[:8], "type": "local", "name": name,
@@ -109,7 +115,7 @@ def add_local(path, name=""):
 
 
 def scan_local_folders():
-    """Add every @folder found in the configured local mod folders and the Arma dir."""
+    """Add every @folder found in the configured local mod folders."""
     s = settings.get()
     roots = list(s.get("local_mod_folders") or [])
     found = []
@@ -126,7 +132,9 @@ def scan_local_folders():
             if child.is_dir() and child.name.startswith("@") and not osdep.is_dir_link(child):
                 if staging_ws and staging_ws in child.parents:
                     continue
-                found.append(add_local(str(child)))
+                m = add_local(str(child))
+                if not m.get("existing"):
+                    found.append(m)
     return found
 
 
@@ -139,6 +147,8 @@ def delete(mod_id, remove_files=True):
         unlink(m)
         if remove_files and m["type"] == "steam" and m.get("path") and Path(m["path"]).is_dir():
             shutil.rmtree(m["path"], ignore_errors=True)
+        if remove_files and m["type"] == "steam" and staged([m["id"]]):  # downloaded, not installed yet
+            shutil.rmtree(steam.workshop_content_dir() / m["id"], ignore_errors=True)
         mods = [x for x in mods if x["id"] != m["id"]]
         _save(mods)
     log(f"Deleted mod {m['name']} ({m['id']})")
@@ -158,35 +168,46 @@ def rename(mod_id, name):
 
 # ---------------------------------------------------------------- download / update
 def _after_download(ids):
+    """Runs when a download job ends. FASTER layout: <staging>\\<workshop id>; SteamCMD's download is
+    moved there. A mod that a running server uses is never touched: Windows locks its .pbo files, so
+    replacing it would leave a broken mod. It is installed at the next Launch instead."""
     def done(job):
+        from . import profiles
         try:
-            base = steam.workshop_content_dir()
+            waiting = staged(ids)
         except RuntimeError:
             return
-        now = int(time.time())
         details = steam.workshop_details(ids)
-        staging = Path(settings.get()["mod_staging_dir"])
-        with _lock:
-            mods = _load()
-            for m in mods:
-                if m["id"] in ids:
-                    # FASTER layout: <staging>\<workshop id>. Move SteamCMD's download there.
-                    src, p = base / m["id"], staging / m["id"]
-                    if src.is_dir() and any(src.iterdir()):
-                        unlink(m)
-                        if p.exists():
-                            shutil.rmtree(p, ignore_errors=True)
-                        os.replace(src, p)
-                    if p.is_dir() and any(p.iterdir()):
-                        m["path"] = str(p)
-                        d = details.get(m["id"], {})
-                        m["steam_updated"] = d.get("time_updated", m.get("steam_updated", 0))
-                        m["installed_updated"] = m["steam_updated"] or now
-                        m["size"] = dir_size(p)
+        ready = [i for i in waiting if _complete(i, job, details)]
+        with profiles._lock:  # no server can start halfway through
+            busy = profiles.mods_in_use(ready)
+            installed = install_staged([i for i in ready if i not in busy], job.emit)
+            with _lock:
+                mods = _load()
+                staging = Path(settings.get()["mod_staging_dir"])
+                for m in mods:
+                    p = staging / m["id"]
+                    if m["id"] in busy:
+                        m["staged_ok"] = True
+                        job.emit(f"OK  {m['name']}: โหลดเสร็จแล้ว แต่เซิร์ฟ {', '.join(busy[m['id']])} กำลังใช้อยู่ "
+                                 "จะติดตั้งให้ตอนกด Launch ครั้งหน้า (กด Stop แล้ว Launch)")
+                    elif m["id"] in installed:
                         job.emit(f"OK  {m['name']} -> {p}")
-                    else:
-                        job.emit(f"!!  {m['name']} ({m['id']}) was not downloaded. Large mods sometimes time out; try Update again.")
-            _save(mods)
+                    elif m["id"] in ids and m["id"] not in ready:
+                        if job.exit_code == 0 and m["id"] not in waiting and p.is_dir() and any(p.iterdir()):
+                            m["path"] = str(p)  # the files were already in place
+                            m["steam_updated"] = (details.get(m["id"]) or {}).get("time_updated", m.get("steam_updated", 0))
+                            m["installed_updated"] = m["steam_updated"] or int(time.time())
+                            m["size"] = dir_size(p)
+                            job.emit(f"OK  {m['name']} -> {p}")
+                        else:
+                            job.failed = True
+                            why = _steam_error(m["id"], job)
+                            job.emit(f"!!  {m['name']} ({m['id']}) was not downloaded{why}. Large mods sometimes time out; try Update again.")
+                _save(mods)
+        if job.failed and steam.access_denied(job):
+            job.emit("❌ Steam ไม่ให้บัญชีนี้โหลดไฟล์ (Access Denied): บัญชีที่ตั้งไว้น่าจะไม่ได้เป็นเจ้าของ Arma 3 "
+                     "(เกมที่ยืมผ่าน Steam Family ใช้ไม่ได้) เปลี่ยนเป็นบัญชีที่ซื้อ Arma 3 ที่หน้า Steam Updater")
     return done
 
 
@@ -197,6 +218,20 @@ def staged(ids):
     except RuntimeError:
         return []
     return [str(i) for i in ids if (base / str(i)).is_dir() and any((base / str(i)).iterdir())]
+
+
+def _complete(i, job, details):
+    """Did SteamCMD finish this download? (A killed job can leave a half-written folder.)"""
+    if any(f"Success. Downloaded item {i} " in text + " " for _, text in list(job.lines)):
+        return True
+    size = int((details.get(i) or {}).get("file_size") or 0)
+    return bool(size) and dir_size(steam.workshop_content_dir() / i) == size
+
+
+def _steam_error(i, job):
+    """SteamCMD's own reason, e.g. " (No Connection)"."""
+    found = [m.group(1) for _, text in list(job.lines) if (m := re.search(rf"Download item {i} failed( \([^)]*\))", text))]
+    return found[-1] if found else ""
 
 
 def install_staged(ids, emit=None):
@@ -235,6 +270,7 @@ def install_staged(ids, emit=None):
             m["steam_updated"] = d.get("time_updated", m.get("steam_updated", 0))
             m["installed_updated"] = m["steam_updated"] or now
             m["size"] = dir_size(p)
+            m.pop("staged_ok", None)
             done.append(m["id"])
             emit(f"Installed update: {m['name']} ({m['id']})")
         _save(mods)
@@ -245,9 +281,10 @@ def download(ids, purge=False, guard_code="", on_exit=None):
     ids = [str(i) for i in ids]
     with _lock:
         mods = {m["id"]: m for m in _load()}
-    ids = [i for i in ids if mods.get(i, {}).get("type") == "steam"]
+    ids = [i for i in ids if i.isdigit() and mods.get(i, {}).get("type") == "steam"]
     if not ids:
         raise RuntimeError("No Workshop mods selected.")
+    steam.check_ready(guard_code)
     if purge:
         for i in ids:
             m = mods[i]
@@ -329,9 +366,15 @@ def mod_keys(m):
     return [p for p in Path(m["path"]).rglob("*.bikey")]
 
 
-def copy_keys(mod_ids):
+def _keys_dir():
     arma = (settings.get().get("arma_dir") or "").strip()
-    keys_dir = Path(arma) / "keys"
+    if not arma:  # "" would be Arma Forge's own folder
+        raise RuntimeError("Set the Arma 3 server install directory in Settings first.")
+    return Path(arma) / "keys"
+
+
+def copy_keys(mod_ids):
+    keys_dir = _keys_dir()
     keys_dir.mkdir(parents=True, exist_ok=True)
     copied = []
     for mid in mod_ids:
@@ -349,7 +392,7 @@ def ensure_keys(mod_list):
     ("not signed by a key accepted by this server"). Only adds or refreshes files, never removes any.
     Keys under a mod's "optionals" folder are left out: those parts are not loaded, and accepting them
     is a choice (the Copy Mods keys button still copies them). Returns (copied, mods without a key)."""
-    keys_dir = Path((settings.get().get("arma_dir") or "").strip()) / "keys"
+    keys_dir = _keys_dir()
     keys_dir.mkdir(parents=True, exist_ok=True)
     copied, no_key = [], []
     for m in mod_list:
@@ -367,8 +410,7 @@ def ensure_keys(mod_list):
 
 
 def clear_keys():
-    arma = (settings.get().get("arma_dir") or "").strip()
-    keys_dir = Path(arma) / "keys"
+    keys_dir = _keys_dir()
     removed = []
     if keys_dir.is_dir():
         for k in keys_dir.glob("*.bikey"):

@@ -5,8 +5,9 @@ import mimetypes
 import os
 import re
 import socket
-import urllib.request
 import ssl
+import sys
+import urllib.request
 import threading
 import traceback
 from http import cookies
@@ -221,7 +222,11 @@ def api_steam_login(h, body, q):
 
 @route("POST", "/api/server/update")
 def api_server_update(h, body, q):
-    return steam.update_server(body.get("guard_code", "")).info()
+    with profiles._lock:
+        on = [p["name"] for _, p, _ in profiles.running()]
+        if on:
+            raise ApiError("อัปเดตไฟล์เซิร์ฟ Arma 3 ไม่ได้ขณะเซิร์ฟเปิดอยู่: " + ", ".join(on) + " กด Stop ก่อน")
+        return steam.update_server(body.get("guard_code", "")).info()
 
 
 @route("GET", "/api/jobs")
@@ -270,10 +275,17 @@ def api_mods_add_steam(h, body, q):
     if not ids:
         raise ApiError("Paste a Workshop ID or link.")
     added = mods.add_steam(ids)
-    job = None
-    if body.get("download", True) and added:
-        job = mods.download([m["id"] for m in added], guard_code=body.get("guard_code", "")).info()
-    return {"added": added, "job": job}
+    return {"added": added, **_download_added(body, added)}
+
+
+def _download_added(body, added):
+    """Start downloading mods that were just added. They stay in the library when it can't start now."""
+    if not body.get("download", True) or not added:
+        return {"job": None}
+    try:
+        return {"job": mods.download([m["id"] for m in added], guard_code=body.get("guard_code", "")).info()}
+    except RuntimeError as e:
+        return {"job": None, "warning": f"เพิ่มม็อดแล้ว {len(added)} ตัว แต่ยังไม่ได้โหลด: {e}"}
 
 
 @route("POST", "/api/mods/local")
@@ -289,16 +301,19 @@ def api_mods_scan(h, body, q):
 @route("POST", "/api/mods/import-preset")
 def api_mods_import(h, body, q):
     ids, added = mods.import_launcher_preset(body.get("html", ""))
-    job = None
-    if body.get("download", True) and added:
-        job = mods.download([m["id"] for m in added], guard_code=body.get("guard_code", "")).info()
-    result = {"ids": ids, "added": added, "job": job}
+    result = {"ids": ids, "added": added, **_download_added(body, added)}
     if body.get("profile_id"):
+        # like FASTER: the preset becomes the Server+Client list, in the preset's order
         p = profiles.get(body["profile_id"])
-        have = {e["id"] for e in p["mods"]}
-        p["mods"] += [{"id": i, "client": True, "server": False, "hc": False, "opt": False}
-                      for i in ids if i not in have]
-        profiles.update(p["id"], {"mods": p["mods"]})
+        library = {m["id"] for m in mods.all_mods()}
+        ids = [i for i in ids if i in library]  # leaves out links that are not Arma 3 mods
+        old = {e["id"]: e for e in p["mods"]}
+        entries = [{"id": i, "client": True, "server": False, "hc": bool(old.get(i, {}).get("hc")), "opt": False}
+                   for i in ids]
+        for e in p["mods"]:
+            if e["id"] not in ids and (e.get("server") or e.get("hc") or e.get("opt")):
+                entries.append({**e, "client": False})
+        profiles.update(p["id"], {"mods": entries})
     return result
 
 
@@ -348,16 +363,21 @@ def api_autoupdate_test(h, body, q):
 
 @route("POST", "/api/mods/download")
 def api_mods_download(h, body, q):
-    ids = body.get("ids")
-    if body.get("all") or not ids:
+    ids = body.get("ids") or []
+    if not ids and not body.get("all"):
+        raise ApiError("No Workshop mods selected.")
+    if body.get("all"):
         ids = [m["id"] for m in mods.all_mods() if m["type"] == "steam"]
     if body.get("outdated_only"):
         outdated = set(mods.check_updates())
         ids = [i for i in ids if i in outdated or not (mods.get(i) or {}).get("path")]
         if not ids:
             return {"job": None, "message": "All mods are up to date."}
-    return {"job": mods.download(ids, purge=bool(body.get("purge")),
-                                 guard_code=body.get("guard_code", "")).info()}
+    with profiles._lock:  # no server can start while the old files are being deleted
+        if body.get("purge"):
+            profiles.require_mods_free(ids, "ลบแล้วโหลดใหม่")
+        return {"job": mods.download(ids, purge=bool(body.get("purge")),
+                                     guard_code=body.get("guard_code", "")).info()}
 
 
 @route("POST", "/api/mods/delete")
@@ -365,19 +385,27 @@ def api_mods_delete(h, body, q):
     ids = body.get("ids") or []
     if body.get("all"):
         ids = [m["id"] for m in mods.all_mods()]
-    for i in ids:
-        mods.delete(i)
+    with profiles._lock:
+        profiles.require_mods_free(ids, "ลบม็อด")
+        for i in ids:
+            mods.delete(i)
     return {"deleted": len(ids)}
 
 
 @route("POST", "/api/mods/purge-unused")
 def api_mods_purge(h, body, q):
-    return {"removed": mods.purge_unused(profiles.used_mod_ids())}
+    with profiles._lock:
+        keep = profiles.used_mod_ids(strict=True) | set(profiles.mods_in_use([m["id"] for m in mods.all_mods()]))
+        return {"removed": mods.purge_unused(keep)}
 
 
 @route("PUT", "/api/mods/(?P<mid>[A-Za-z0-9_]+)")
 def api_mod_rename(h, body, q, mid):
-    mods.rename(mid, str(body.get("name", "")).strip() or mid)
+    with profiles._lock:
+        profiles.require_mods_free([mid], "เปลี่ยนชื่อม็อด")
+        if not mods.get(mid):
+            raise ApiError("mod not found", 404)
+        mods.rename(mid, str(body.get("name", "")).strip() or mid)
     return mods.get(mid)
 
 
@@ -419,7 +447,13 @@ def api_profile_save(h, body, q, pid):
     if body.get("profile"):
         guard_profile(h, pid, body["profile"])
         profiles.update(pid, body["profile"])
-    return {"dir": profiles.write_files(pid), "preview": profiles.preview(pid)}
+    return {"dir": profiles.write_files(pid), "preview": profiles.preview(pid), "manual": profiles.get(pid)["manual"]}
+
+
+@route("POST", "/api/profiles/(?P<pid>[a-f0-9]+)/take-form")
+def api_profile_take_form(h, body, q, pid):
+    p = profiles.take_form(pid, body.get("panel"), body.get("key", ""))
+    return {"manual": p["manual"], "differences": profiles.differences(p)}
 
 
 @route("POST", "/api/profiles/(?P<pid>[a-f0-9]+)/launch")
@@ -438,7 +472,7 @@ def api_profile_stop(h, body, q, pid):
 
 @route("GET", "/api/profiles/(?P<pid>[a-f0-9]+)/rpt")
 def api_profile_rpt(h, body, q, pid):
-    return profiles.rpt(pid, int(q.get("offset", ["-1"])[0]))
+    return profiles.rpt(pid, int(q.get("offset", ["-1"])[0]), q.get("file", [None])[0])
 
 
 @route("POST", "/api/profiles/(?P<pid>[a-f0-9]+)/keys/copy")
@@ -479,17 +513,25 @@ def api_mission_download(h, body, q):
     return f  # a Path is streamed as a file download
 
 
+class _Counted:
+    """The upload stream; remembers how much is still to come."""
+    def __init__(self, h):
+        self.h = h
+
+    def read(self, n):
+        data = self.h.rfile.read(n)
+        self.h.unread -= len(data)
+        return data
+
+
 @route("POST", "/api/missions/upload")
 def api_mission_upload(h, body, q):
     # raw file body (not JSON); name + overwrite come in the query string
-    try:
-        n = int(h.headers.get("Content-Length") or 0)
-    except ValueError:
-        raise ApiError("bad Content-Length")
+    n = h._length()
     if n > missions.MAX_UPLOAD:
         raise ApiError(f"ไฟล์ใหญ่เกิน {missions.MAX_UPLOAD // (1024 * 1024)} MB", 413)
     s = h.session
-    return missions.save(q.get("name", [""])[0], h.rfile, n, q.get("overwrite", ["0"])[0] == "1",
+    return missions.save(q.get("name", [""])[0], _Counted(h), n, q.get("overwrite", ["0"])[0] == "1",
                          f"{s['user']} ({s.get('steamid') or s['method']})")
 
 
@@ -536,6 +578,7 @@ def api_log(h, body, q):
 # ====================================================================== handler
 class Handler(BaseHTTPRequestHandler):
     server_version = "ArmaForge"
+    timeout = 120  # a connection that sends nothing must not hold a thread forever
     sys_version = ""
     secure = False
     public_hosts = []  # e.g. ["arma.example.com"] when served through Cloudflare Tunnel
@@ -545,6 +588,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------------------------------------------------- helpers
     def _send(self, code, payload, ctype="application/json; charset=utf-8"):
+        self.answered = True
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -565,6 +609,7 @@ class Handler(BaseHTTPRequestHandler):
         """Stream a file as a download, in chunks so big files don't fill the RAM."""
         with open(path, "rb") as fh:  # errors up to here still become a normal JSON error
             left = os.fstat(fh.fileno()).st_size
+            self.answered = True
             ascii_name = re.sub(r'[^A-Za-z0-9 _.\-]', "_", path.name)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -587,22 +632,63 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
 
     def _token(self):
-        c = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        try:
+            c = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        except cookies.CookieError:
+            return None
         return c[COOKIE].value if COOKIE in c else None
 
     def _is_https(self):
         return self.secure or self.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        n = self._length()
         if n > MAX_BODY:
             raise ApiError("request too large", 413)
         if not n:
             return {}
+        raw = self.rfile.read(n)
+        self.unread = 0
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except ValueError:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
             raise ApiError("invalid JSON")
+        if not isinstance(data, dict):
+            raise ApiError("the request body must be a JSON object")
+        return data
+
+    def _length(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0:
+            raise ApiError("bad Content-Length")
+        return n
+
+    def _drain(self, limit):
+        """Read what the browser is still sending. Closing with unread data resets the connection, and
+        the browser would show "connection lost" instead of the real error."""
+        left = min(self.unread, limit)
+        try:
+            while left > 0:
+                got = self.rfile.read(min(256 * 1024, left))
+                if not got:
+                    break
+                left -= len(got)
+        except OSError:
+            pass
+        self.unread = 0
+
+    def _error(self, code, msg):
+        if self.answered:  # the answer was already (partly) sent, e.g. the browser went away
+            self.close_connection = True
+            return
+        self._drain(missions.MAX_UPLOAD if getattr(self, "session", None) else 1024 * 1024)
+        try:
+            self._send(code, {"error": msg})
+        except OSError:
+            self.close_connection = True
 
     # ---------------------------------------------------------- dispatch
     def do_GET(self):
@@ -619,9 +705,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         self.extra_headers = []
-        url = urlparse(self.path)
-        path = url.path
+        self.answered = False
+        self.session = None
+        self.unread = 0
+        path = self.path
         try:
+            self.unread = self._length()
+            url = urlparse(self.path)
+            path = url.path
             if path.startswith("/auth/steam") and method == "GET":
                 return self._steam(path, parse_qs(url.query))
             if not path.startswith("/api/"):
@@ -669,18 +760,18 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, result)
             raise ApiError("not found", 404)
         except ApiError as e:
-            self._send(e.code, {"error": str(e)})
+            self._error(e.code, str(e))
         except KeyError as e:
-            self._send(404, {"error": f"not found: {e}"})
+            self._error(404, f"not found: {e}")
         except (RuntimeError, ValueError, OSError) as e:
-            self._send(400, {"error": str(e)})
+            self._error(400, str(e))
         except Exception as e:  # noqa: BLE001
             log(f"Unhandled error on {method} {path}: {e}\n{traceback.format_exc()}", "ERROR")
-            self._send(500, {"error": "internal error, see the app log"})
+            self._error(500, "internal error, see the app log")
 
     def _ip(self):
         ip = self.client_address[0]
-        if ip in ("127.0.0.1", "::1") and self.headers.get("Cf-Connecting-Ip"):
+        if ip in publicapi.LOCAL_IPS and self.headers.get("Cf-Connecting-Ip"):
             ip = self.headers["Cf-Connecting-Ip"] + " (via Cloudflare)"
         return ip
 
@@ -935,6 +1026,26 @@ def startup_banner(cfg, scheme):
         log(ln) if ln.strip() else print(ln, flush=True)
 
 
+class WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler):
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(address, handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:  # "::" = IPv6 and IPv4
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+    def handle_error(self, request, client_address):
+        """A browser that closes a connection early is normal: no traceback for that."""
+        e = sys.exc_info()[1]
+        if not isinstance(e, OSError):
+            log(f"Web connection error from {client_address[0]}: {e!r}", "WARN")
+
+
 def serve():
     cfg = dict(WEB_DEFAULTS)
     cfg.update(load_json(WEB_FILE, {}))
@@ -942,18 +1053,18 @@ def serve():
     # On Windows SO_REUSEADDR lets a second copy bind the same port and silently share it, so it stays
     # off there. On Linux it only allows re-binding over TIME_WAIT leftovers (a second listener is still
     # refused); without it a quick restart (systemd, crash loop) fails for ~60 s with "address in use".
-    ThreadingHTTPServer.allow_reuse_address = not osdep.IS_WIN
+    WebServer.allow_reuse_address = not osdep.IS_WIN
     try:
-        httpd = ThreadingHTTPServer((cfg["host"], int(cfg["port"])), Handler)
+        httpd = WebServer((cfg["host"], int(cfg["port"])), Handler)
     except OSError as e:
-        log(f"Port {cfg['port']} is already in use - is Arma Forge already running? ({e})", "ERROR")
+        log(f"Can't listen on {cfg['host']} port {cfg['port']} - is Arma Forge already running? ({e})", "ERROR")
         raise SystemExit(1)
-    httpd.daemon_threads = True
     scheme = "http"
     if cfg.get("certfile") and cfg.get("keyfile"):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cfg["certfile"], cfg["keyfile"])
-        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True,
+                                       do_handshake_on_connect=False)  # done per connection, in its own thread
         Handler.secure = True
         scheme = "https"
     if settings.get().get("check_mod_updates_on_start"):

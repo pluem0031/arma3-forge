@@ -49,6 +49,8 @@ def safe_name(text, fallback="mod"):
 _log = deque(maxlen=2000)
 _log_seq = 0
 _log_lock = threading.Lock()
+_file_lock = threading.Lock()
+LOG_MAX = 10 * 1024 * 1024
 
 
 def log(msg, level="INFO"):
@@ -58,11 +60,18 @@ def log(msg, level="INFO"):
         _log_seq += 1
         _log.append((_log_seq, line))
     print(line, flush=True)
-    try:
-        with open(DATA / "arma-forge.log", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError:
-        pass
+    path = DATA / "arma-forge.log"
+    with _file_lock:
+        try:
+            if path.exists() and path.stat().st_size > LOG_MAX:
+                os.replace(path, path.with_name("arma-forge.log.1"))  # keep one older file
+        except OSError:
+            pass
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
 
 
 def log_since(seq):

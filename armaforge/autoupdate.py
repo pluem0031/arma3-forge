@@ -13,8 +13,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import a2s, jobs, mods, profiles, scoreboard
-from .util import DATA, load_json, log, pid_alive, protect_secret, save_json, unprotect_secret
+from . import a2s, jobs, mods, profiles, scoreboard, steam
+from .util import DATA, load_json, log, protect_secret, save_json, unprotect_secret
 
 STATE_FILE = DATA / "autoupdate.json"
 DEFAULTS = {
@@ -72,20 +72,22 @@ def _users(ids, running_only=True):
         if running_only and not p["running"]:
             continue
         prof = profiles.get(p["id"])
-        if any(e["id"] in ids and (e.get("client") or e.get("server") or e.get("hc")) for e in prof["mods"]):
+        if p["running"] and ids & set(profiles._runtime().get(p["id"], {}).get("mods") or []):
+            out.append((p["id"], p["name"]))
+        elif any(e["id"] in ids and (e.get("client") or e.get("server") or e.get("hc")) for e in prof["mods"]):
             out.append((p["id"], p["name"]))
     return out
 
 
 def _copy_keys(ids):
     used = set()
-    for p in profiles.list_profiles():
-        for e in profiles.get(p["id"])["mods"]:
+    for p in profiles._all():
+        for e in p["mods"]:
             if e["id"] in ids and (e.get("client") or e.get("opt") or e.get("server")):
                 used.add(e["id"])
     try:
         return mods.copy_keys(sorted(used)) if used else []
-    except OSError as e:
+    except (OSError, RuntimeError) as e:
         log(f"Auto-update: could not copy keys: {e}", "WARN")
         return []
 
@@ -170,8 +172,11 @@ def _after_download(p):
     if failed:
         log("Auto-update: download failed for " + ", ".join(names.get(i, i) for i in failed), "WARN")
     if not ok:
-        _set(pending=None, last_result="โหลดม็อดไม่สำเร็จ (ดู Logs / Steam login)")
+        denied = bool(job) and steam.access_denied(job)
+        _set(pending=None, last_result="โหลดม็อดไม่สำเร็จ " + (
+            "บัญชี Steam ที่ตั้งไว้ไม่มีสิทธิ์โหลด (ต้องเป็นบัญชีที่ซื้อ Arma 3)" if denied else "(ดู Logs / Steam login)"))
         _notify("⚠️ อัปเดตม็อดไม่สำเร็จ", ["โหลดจาก Steam Workshop ไม่สำเร็จ จะลองใหม่ในรอบถัดไป",
+                                           "บัญชี Steam ที่ตั้งไว้ไม่มีสิทธิ์โหลด ต้องเปลี่ยนเป็นบัญชีที่ซื้อ Arma 3" if denied else
                                            "ถ้าเกิดซ้ำ ลองกด Test login ที่หน้า Steam Updater"] + _mod_lines(
             {i: names.get(i, i) for i in failed}), 0xE67E22)
         return
@@ -203,6 +208,9 @@ def _players(pid):
 
 
 def _wait_and_restart(p, s):
+    names, pnames = p["names"], {x["id"]: x["name"] for x in profiles.list_profiles()}
+    p = {**p, "profiles": [pid for pid in p["profiles"] if pid in pnames]}  # a deleted profile can't be waited for
+    stopped = [pid for pid in p.get("stopped") or [] if pid in pnames]  # stopped by an earlier, interrupted try
     running = [pid for pid in p["profiles"] if _is_running(pid)]
     if running:
         counts = {pid: _players(pid) for pid in running}
@@ -215,16 +223,14 @@ def _wait_and_restart(p, s):
         if time.time() - first < max(0, float(s.get("empty_minutes") or 0)) * 60:
             return
     _mem.pop("empty_since", None)
-    names = p["names"]
-    rt = profiles._runtime()
-    stopped, pnames = [], dict((pid, profiles.get(pid)["name"]) for pid in p["profiles"])
     for pid in running:
-        pids = [rt.get(pid, {}).get("server_pid")] + list(rt.get(pid, {}).get("hc_pids") or [])
-        profiles.stop(pid)
-        for _ in range(60):
-            if not any(x and pid_alive(x) for x in pids):
-                break
-            time.sleep(0.5)
+        _set(pending={**p, "stopped": stopped + [pid]})  # saved first: a panel restart now still starts it again
+        try:
+            profiles.stop(pid)  # returns when the process is gone
+        except RuntimeError as e:
+            log(f"Auto-update: could not stop {pnames[pid]}, will try again: {e}", "WARN")
+            _set(pending={**p, "stopped": stopped})
+            continue
         stopped.append(pid)
     if stopped:
         time.sleep(3)  # let Windows release the file handles
@@ -235,13 +241,15 @@ def _wait_and_restart(p, s):
     started, errors = [], []
     for pid in stopped:
         try:
+            if _is_running(pid):  # someone already started it by hand
+                continue
             profiles.launch(pid)
             started.append(pnames[pid])
         except Exception as e:  # noqa: BLE001
             errors.append(f"{pnames[pid]}: {e}")
             log(f"Auto-update: could not start {pnames[pid]} again: {e}", "ERROR")
     if still:
-        _set(pending={**p, "mods": sorted(still), "profiles": [pid for pid, _ in _users(still)]})
+        _set(pending={**p, "stopped": [], "mods": sorted(still), "profiles": [pid for pid, _ in _users(still)]})
     else:
         _set(pending=None)
     msg = f"ติดตั้งอัปเดต {len(installed)} ม็อดแล้ว"

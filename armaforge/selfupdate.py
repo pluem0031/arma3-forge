@@ -112,7 +112,7 @@ def check():
         if res["status"] == "update":
             log(f"Arma Forge update available: {remote[:7]} ({res['remote_message']})")
         return status()
-    except (OSError, ValueError, RuntimeError) as e:
+    except Exception as e:  # noqa: BLE001 - anything here must not end the background check
         with _lock:
             _state.update(checked=time.time(), error=f"เช็กอัปเดตไม่สำเร็จ: {e}")
         return status()
@@ -139,7 +139,7 @@ def start():
 
 # ---------------------------------------------------------------- apply
 def _busy():
-    if jobs.steam_lock.locked() or any(j["status"] == "running" for j in jobs.all_jobs()):
+    if jobs.steam_lock.locked() or any(j["status"] in ("starting", "running") for j in jobs.all_jobs()):
         return "มีงาน SteamCMD/งานเบื้องหลังรันอยู่ รอให้เสร็จก่อน"
     try:
         from . import autoupdate

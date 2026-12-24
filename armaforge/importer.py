@@ -5,8 +5,10 @@ their existing @links in the server folder; profiles keep their Servers\\_<id> f
 Arma3Profile. FASTER's generated server_config.cfg / server_basic.cfg / Arma3Profile text is kept as a
 "manual edit" so each server starts exactly as it did in FASTER."""
 import copy
+import math
 import os
 import re
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -48,14 +50,21 @@ def _num(el, tag, default=0):
     v = _t(el, tag, None)
     try:
         f = float(v)
+        if not math.isfinite(f):
+            return default
         return int(f) if f.is_integer() else f
     except (TypeError, ValueError):
         return default
 
 
 LEVEL = {"never": 0, "disabled": 0, "off": 0, "limited distance": 1, "fade out": 1, "enabled": 1,
-         "on": 1, "always": 2, "vehicles only": 2, "3d": 1, "map": 2, "3d + map": 3, "3d+map": 3,
+         "on": 1, "always": 2, "vehicles only": 2, "3d only": 1, "map only": 2, "both": 3,
          "low": 0, "normal": 1, "high": 2, "custom": 3}
+
+
+DLC_TAGS = (("ContactDLCChecked", "contact"), ("GMDLCChecked", "gm"), ("PFDLCChecked", "vn"),
+            ("CSLADLCChecked", "csla"), ("WSDLCChecked", "ws"), ("SPEDLCChecked", "spe"),
+            ("RFDLCChecked", "rf"), ("EFDLCChecked", "ef"))
 
 
 def _lvl(el, tag, default=0):
@@ -130,10 +139,10 @@ def import_mods(cfg, arma_dir):
 # ---------------------------------------------------------------------- profiles
 def _profile(sp, id_map):
     fid = _t(sp, "Id")
-    pid = re.sub(r"[^a-f0-9]", "", fid.lower()) or None
+    pid = re.sub(r"[^a-f0-9]", "", fid.lower()) or uuid.uuid4().hex
     p = copy.deepcopy(profiles.DEFAULT_PROFILE)
     p["name"] = _t(sp, "Name") or fid
-    p["dir_name"] = fid
+    p["dir_name"] = fid if re.fullmatch(r"[\w-]+", fid) else "_" + pid
     p["executable"] = Path(_t(sp, "Executable") or "arma3server_x64.exe").name
     p["port"] = _num(sp, "Port", 2302)
 
@@ -184,6 +193,13 @@ def _profile(sp, id_map):
         "required_build": _num(c, "RequiredBuild") if _bool(c, "RequiredBuildChecked") else 0,
         "steam_protocol_max_data_size": _num(c, "SteamProtocolMaxDataSize", 1024),
         "ranking": _bool(sp, "RankingChecked"),
+        "server_command_password": _t(c, "ServerCommandPassword"),
+        "arma_units_timeout": _num(c, "ArmaUnitsTimeout", 30),
+        "mission_http_url": _t(c, "MissionHTTPDownloadBaseURL"),
+        "on_user_connected": _t(c, "OnUserConnected"), "on_user_disconnected": _t(c, "OnUserDisconnected"),
+        "double_id_detected": _t(c, "DoubleIdDetected"), "on_user_kicked": _t(c, "OnUserKicked"),
+        "on_unsigned_data": _t(c, "OnUnsignedData"), "on_hacked_data": _t(c, "OnHackedData"),
+        "on_different_data": _t(c, "OnDifferentData"),
     })
     hc_ips = _t(c, "HeadlessClients").replace("\n", ",")
     p["headless"] = {"enabled": _bool(c, "HeadlessClientEnabled"), "count": max(1, _num(sp, "HeadlessNumber", 1)),
@@ -200,7 +216,9 @@ def _profile(sp, id_map):
     L.update({"enable_ht": _bool(sp, "EnableHyperThreading"), "huge_pages": _bool(sp, "HugePages"),
               "be_path": _t(sp, "BePath"), "keys_folder": _t(sp, "KeysFolder"), "ex_threads": _num(sp, "ExThreads"),
               "load_mission_to_memory": _bool(sp, "LoadMissionToMemory"),
-              "enable_steam_logs": _bool(sp, "EnableSteamLogs"),
+              "enable_steam_logs": _bool(sp, "EnableSteamLogs"), "limit_fps": _num(sp, "LimitFPS"),
+              "extra_args": _t(c, "CommandLineParameters").strip(),
+              "dlc": [d for tag, d in DLC_TAGS if _bool(sp, tag)],
               "max_mem": _num(c, "MaxMem") if _bool(c, "MaxMemOverride") else 0,
               "cpu_count": _num(c, "CpuCount") if _bool(c, "CpuCountOverride") else 0})
 
@@ -211,7 +229,8 @@ def _profile(sp, id_map):
         "max_size_nonguaranteed": _num(bc, "MaxSizeNonGuaranteed", 256), "max_msg_send": _num(bc, "MaxMsgSend", 128),
         "min_bandwidth": _num(bc, "MinBandwidth", 131072), "max_bandwidth": _num(bc, "MaxBandwidth", 10000000000),
         "min_error_to_send": _num(bc, "MinErrorToSend", 0.001), "min_error_to_send_near": _num(bc, "MinErrorToSendNear", 0.01),
-        "max_custom_file_size": _num(bc, "MaxCustomFileSize", 0),
+        "max_custom_file_size": _num(bc, "MaxCustomFileSize", 0) * 1000,  # FASTER keeps KB, basic.cfg wants bytes
+        "max_packet_size": _num(bc, "MaxPacketSize", 1400),
     })
 
     ap = sp.find("ArmaProfile")

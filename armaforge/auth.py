@@ -5,6 +5,7 @@
 - Admins: SteamID64s in data/admins.json, sign in with Steam only.
 Sessions live in memory; every request re-checks the SteamID against the admin list,
 so removing an admin logs them out immediately."""
+import functools
 import hashlib
 import hmac
 import secrets
@@ -145,7 +146,7 @@ def login(username, password, ip):
         log(f"Login blocked (too many failures) from {ip}", "WARN")
         return None
     a = load_json(AUTH_FILE, None)
-    ok = bool(a) and hmac.compare_digest(username or "", a["username"]) and hmac.compare_digest(
+    ok = bool(a) and hmac.compare_digest((username or "").encode(), a["username"].encode()) and hmac.compare_digest(
         _hash(password or "", a["salt"], a["iterations"]), a["hash"])
     if not ok:
         with _lock:
@@ -159,6 +160,18 @@ def login(username, password, ip):
 
 
 # ---------------------------------------------------------------- admins (SteamIDs)
+_admins_lock = threading.RLock()
+
+
+def _exclusive(fn):
+    """One change to admins.json at a time, so two at once can't undo each other."""
+    @functools.wraps(fn)
+    def inner(*a, **kw):
+        with _admins_lock:
+            return fn(*a, **kw)
+    return inner
+
+
 def _admins():
     return load_json(ADMINS_FILE, lambda: {"owner": None, "admins": []})
 
@@ -171,6 +184,7 @@ def owner_info():
     return _admins().get("owner")
 
 
+@_exclusive
 def set_owner(steamid, name="", avatar=""):
     d = _admins()
     d["owner"] = {"steamid": steamid, "name": name, "avatar": avatar, "linked": int(time.time())}
@@ -183,6 +197,7 @@ def list_admins():
     return _admins()["admins"]
 
 
+@_exclusive
 def add_admin(steamid, name="", avatar="", added_by=""):
     d = _admins()
     if d.get("owner") and d["owner"]["steamid"] == steamid:
@@ -196,6 +211,7 @@ def add_admin(steamid, name="", avatar="", added_by=""):
     return entry
 
 
+@_exclusive
 def remove_admin(steamid, removed_by=""):
     d = _admins()
     before = len(d["admins"])
@@ -221,6 +237,7 @@ def role_for(steamid):
     return None
 
 
+@_exclusive
 def steam_login(steamid, name, avatar, ip):
     role = role_for(steamid)
     if not role:
@@ -242,6 +259,8 @@ def _new_session(info):
     token = secrets.token_urlsafe(32)
     info = dict(info, expires=time.time() + SESSION_TTL, created=time.time())
     with _lock:
+        for t in [t for t, s in _sessions.items() if s["expires"] < time.time()]:
+            _sessions.pop(t, None)
         _sessions[token] = info
     return token
 

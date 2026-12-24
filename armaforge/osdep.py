@@ -112,6 +112,48 @@ def pid_alive(pid):
         k.CloseHandle(h)
 
 
+def process_info(pid):
+    """(program file name in lower case, start time or None) of a process, or None when it is gone."""
+    if not pid_alive(pid):
+        return None
+    if not IS_WIN:
+        try:
+            with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                return os.path.basename(f.read().split(b"\0")[0].decode("utf-8", "replace")).lower(), None
+        except OSError:
+            return None
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    h = k.OpenProcess(0x1000, False, int(pid))
+    if not h:
+        return None
+    try:
+        buf, n = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        if not k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return None
+        t = [wintypes.FILETIME() for _ in range(4)]
+        started = None
+        if k.GetProcessTimes(h, *(ctypes.byref(x) for x in t)):
+            started = ((t[0].dwHighDateTime << 32) + t[0].dwLowDateTime) / 1e7 - 11644473600
+        return os.path.basename(buf.value).lower(), started
+    finally:
+        k.CloseHandle(h)
+
+
+def is_arma_server(pid, started=None):
+    """True only if this PID is an Arma server from that launch. Windows hands out old PIDs again, so
+    after a reboot a saved PID may belong to any other program, which must never be shown or stopped."""
+    info = process_info(pid)
+    if not info or not info[0].startswith("arma3server"):
+        return False
+    return not started or info[1] is None or started - 900 <= info[1] <= started + 60
+
+
 # ---------------------------------------------------------------- mod folder links
 def is_dir_link(p):
     return os.path.isjunction(p) or Path(p).is_symlink()

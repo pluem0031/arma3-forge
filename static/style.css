@@ -110,3 +110,4 @@ tr.off td { opacity: .55; }
   .side { width: 100%; height: auto; position: static; }
   main { padding: 12px; }
 }
+.offscreen { position: fixed; left: -9999px; top: 0; }

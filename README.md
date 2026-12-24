@@ -112,6 +112,14 @@ localhost และโดเมนที่ใส่ไว้ใน Settings > W
 - **Save** สร้างไฟล์ `Servers\_<id>\server_config.cfg`, `server_basic.cfg` และ `users\_<id>\_<id>.Arma3Profile` (ใช้โครงสร้างเดียวกับ FASTER)
 - **Launch** เปิดเซิร์ฟด้วยไฟล์ที่ Save ไว้ล่าสุด สร้างลิงก์ `@ม็อด` เข้าโฟลเดอร์เซิร์ฟ และเปิด Headless Client ด้วยถ้าตั้งไว้
 - แท็บ Config files แก้ไฟล์ config เองได้ (manual edit) เหมือนช่อง output ใน FASTER
+  แก้ค่าในฟอร์มแล้ว Save จะแก้เฉพาะบรรทัดของค่านั้นในข้อความให้ และมีตารางบอกค่าที่ฟอร์มไม่ตรงกับที่เซิร์ฟใช้จริง
+- ม็อดที่เซิร์ฟกำลังใช้อยู่จะไม่ถูกแตะ: ลบ เปลี่ยนชื่อ หรือโหลดใหม่ต้อง Stop เซิร์ฟก่อน ส่วนอัปเดตที่โหลดเสร็จแล้วจะติดตั้งให้ตอน Launch ครั้งหน้า
+- แอดมินแก้โปรไฟล์ได้ ยกเว้น Server File, Extra command line arguments และ -bePath (เจ้าของเท่านั้น)
+
+## โหลดม็อดไม่สำเร็จ
+- `No Connection` พร้อมข้อความ `Access Denied`: บัญชี Steam ที่ตั้งไว้ไม่ได้เป็นเจ้าของ Arma 3 (เกมที่ยืมผ่าน Steam Family ใช้ไม่ได้) เปลี่ยนบัญชีที่หน้า Steam Updater
+- `Timeout`: ม็อดใหญ่บางครั้งโหลดไม่ทัน กด Update อีกครั้งจะโหลดต่อ
+- ขึ้น "รอยืนยัน Steam Guard": ใส่รหัสจากอีเมลหรือแอป Steam ในช่องใต้ Console Output หรือกดยืนยันในแอปภายใน 10 นาที
 
 ## เปิดหน้าเว็บจากนอกบ้าน
 หน้าเว็บนี้สั่งรันโปรแกรมบนเครื่องได้ **อย่าเปิด port 8090 ตรง ๆ แบบ HTTP ธรรมดา** ใช้วิธีใดวิธีหนึ่งด้านล่างแทน:
@@ -132,7 +140,7 @@ localhost และโดเมนที่ใส่ไว้ใน Settings > W
 - `scoreboard.json`: ตั้งค่าสกอร์บอร์ด Discord (webhook เก็บแบบเข้ารหัส)
 - `autoupdate.json`: ตั้งค่าและงานค้างของการอัปเดตม็อดอัตโนมัติ (webhook เก็บแบบเข้ารหัส)
 - `web.json`: พอร์ต, address ที่ฟัง, โดเมน, HTTPS และ hash ของ Public API key (แก้ได้จากหน้า Settings)
-- `arma-forge.log`: log ของโปรแกรม
+- `arma-forge.log`: log ของโปรแกรม (เกิน 10 MB จะย้ายไปเป็น `arma-forge.log.1`)
 
 ## เครดิต
 Arma Forge สร้างและดูแลโดย **Arawan Special Force (A.W.S.F.)**

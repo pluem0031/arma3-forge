@@ -1,8 +1,10 @@
 """Generate server.cfg, basic.cfg, server.Arma3Profile and the launch command line from a profile."""
+import math
 import re
 from pathlib import Path
 
 from . import osdep
+from .cfgsync import blank as _blank
 
 
 def q(text):
@@ -14,10 +16,16 @@ def b(v):
     return 1 if v else 0
 
 
+def tf(v):
+    return "true" if v else "false"
+
+
 def num(v, default=0):
     try:
         f = float(v)
     except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f):
         return default
     return int(f) if f.is_integer() else f
 
@@ -28,6 +36,13 @@ def _array(items):
 
 def _lines(text):
     return [line.strip() for line in str(text or "").splitlines() if line.strip()]
+
+
+# server.cfg event scripts: profile field -> setting name
+EVENTS = (("on_user_connected", "onUserConnected"), ("on_user_disconnected", "onUserDisconnected"),
+          ("double_id_detected", "doubleIdDetected"), ("on_user_kicked", "onUserKicked"),
+          ("on_unsigned_data", "onUnsignedData"), ("on_hacked_data", "onHackedData"),
+          ("on_different_data", "onDifferentData"))
 
 
 # ---------------------------------------------------------------- server.cfg
@@ -79,10 +94,13 @@ def server_cfg(p):
         out += [
             "",
             "// ANTI-FLOOD",
-            f"floodCycleTime = {num(s['cycle_time'], 0.5)};",
-            f"floodCycleLimit = {num(s['cycle_limit'], 400)};",
-            f"floodCycleHardLimit = {num(s['cycle_hard_limit'], 4000)};",
-            f"floodEnableKick = {b(s['antiflood_kick'])};",
+            "class AntiFlood",
+            "{",
+            f"    cycleTime = {num(s['cycle_time'], 0.5)};",
+            f"    cycleLimit = {num(s['cycle_limit'], 400)};",
+            f"    cycleHardLimit = {num(s['cycle_hard_limit'], 4000)};",
+            f"    enableKick = {b(s['antiflood_kick'])};",
+            "};",
         ]
     out += [
         "",
@@ -92,6 +110,7 @@ def server_cfg(p):
         f"briefingTimeOut = {num(s['briefing_timeout'], 60)};",
         f"debriefingTimeOut = {num(s['debriefing_timeout'], 45)};",
         f"votingTimeOut = {num(s['voting_timeout'], 60)};",
+        f"armaUnitsTimeout = {num(s['arma_units_timeout'], 30)};",
         "",
         "// VOICE (VON)",
         f"disableVoN = {b(not s['von_enabled'])};",
@@ -106,16 +125,25 @@ def server_cfg(p):
             f"voteThreshold = {num(s['vote_threshold'], 0.33)};",
         ]
     else:
-        out += ["voteMissionPlayers = 1;", "voteThreshold = 1.5;  // > 1 disables voting", "allowedVoteCmds[] = {};"]
+        out += ["voteMissionPlayers = 1;", "voteThreshold = 1.5;  // > 1 disables voting", "allowedVoteCmds[] = {};",
+                "allowedVotedAdminCmds[] = {};"]
     out += [
         "",
         "// MISC",
         f"drawingInMap = {b(s['drawing_in_map'])};",
         f"skipLobby = {b(s['skip_lobby'])};",
-        f"logObjectNotFound = {b(s['log_objects_not_found'])};",
-        f"skipDescriptionParsing = {b(s['skip_description_parsing'])};",
-        f"ignoreMissionLoadErrors = {b(s['ignore_mission_load_errors'])};",
+        "class AdvancedOptions",  # the server only reads these three inside this class
+        "{",
+        f"    LogObjectNotFound = {tf(s['log_objects_not_found'])};",
+        f"    SkipDescriptionParsing = {tf(s['skip_description_parsing'])};",
+        f"    ignoreMissionLoadErrors = {tf(s['ignore_mission_load_errors'])};",
+        "};",
     ]
+    if str(s.get("mission_http_url") or "").strip():
+        out.append(f"missionHTTPDownloadBaseURL = {q(s['mission_http_url'])};")
+    events = [f"{name} = {q(s[key])};" for key, name in EVENTS if str(s.get(key) or "").strip()]
+    if events:
+        out += ["", "// EVENT SCRIPTS"] + events
     if num(s.get("queue_size_log_g")):
         out.append(f"queueSizeLogG = {num(s['queue_size_log_g'])};")
     if h.get("enabled"):
@@ -154,16 +182,6 @@ def _missions_block(m, missions):
             "    };",
         ]
     return out + ["};"]
-
-
-def _blank(text, strings):
-    """Same length as text, with comments (and optionally string contents) replaced by spaces."""
-    def sub(mo):
-        s = mo.group(0)
-        if s[0] == '"' and not strings:
-            return s
-        return re.sub(r"[^\n]", " ", s)
-    return re.sub(r'"(?:[^"\n]|"")*"|//[^\n]*|/\*.*?\*/', sub, text, flags=re.S)
 
 
 def sync_missions(text, p):
@@ -216,6 +234,7 @@ def basic_cfg(p):
         f"MinErrorToSend = {num(c['min_error_to_send'], 0.001)};",
         f"MinErrorToSendNear = {num(c['min_error_to_send_near'], 0.01)};",
         f"MaxCustomFileSize = {num(c['max_custom_file_size'], 0)};",
+        f"class sockets {{ maxPacketSize = {num(c['max_packet_size'], 1400)}; }};",
         "",
     ])
 
@@ -269,14 +288,31 @@ def mod_lists(p, mods_by_id):
     return client, server, list(dict.fromkeys(hc))
 
 
+# Creator DLC: profile key -> folder in the Arma 3 server directory, in FASTER's load order
+DLCS = ("contact", "gm", "vn", "csla", "ws", "spe", "rf")
+
+
+def dlc_mods(p, folders):
+    """-mod list: Creator DLC first, then the mods. FASTER loads Expeditionary Forces ("ef") last."""
+    on = p["launch"].get("dlc") or []
+    return [d for d in DLCS if d in on] + folders + (["ef"] if "ef" in on else [])
+
+
 SERVER_CFG = "server_config.cfg"   # same file names as FASTER, so old FASTER profiles keep working
 BASIC_CFG = "server_basic.cfg"
+
+
+def split_args(text):
+    """Split like a command line: "quoted parts" may contain spaces."""
+    parts = re.findall(r'(?:[^\s"]|"[^"]*"|")+', str(text or ""))
+    return [x for x in (a.replace('"', "") for a in parts) if x]
 
 
 def server_args(p, profile_dir: Path, mods_by_id, name):
     L = p["launch"]
     s = p["server"]
     client, server, _hc = mod_lists(p, mods_by_id)
+    client = dlc_mods(p, client)
     args = [
         p.get("executable") or osdep.DEFAULT_SERVER_EXE,
         f"-port={num(p['port'], 2302)}",
@@ -309,6 +345,8 @@ def server_args(p, profile_dir: Path, mods_by_id, name):
         args.append(f"-cpuCount={num(L['cpu_count'])}")
     if num(L.get("ex_threads")):
         args.append(f"-exThreads={num(L['ex_threads'])}")
+    if num(L.get("limit_fps")):
+        args.append(f"-limitFPS={num(L['limit_fps'])}")
     if L.get("be_path"):
         args.append(f"-bePath={L['be_path']}")
     if L.get("keys_folder"):
@@ -317,15 +355,17 @@ def server_args(p, profile_dir: Path, mods_by_id, name):
         args.append("-enableSteamLogs")
     if L.get("no_logs"):
         args.append("-noLogs")
-    args += [a for a in str(L.get("extra_args", "")).split() if a]
+    args += split_args(L.get("extra_args"))
     return args
 
 
 def hc_args(p, profile_dir: Path, mods_by_id, index):
     _client, _server, hc = mod_lists(p, mods_by_id)
+    hc = dlc_mods(p, hc)
     args = [
         p.get("executable") or osdep.DEFAULT_SERVER_EXE,
         "-client",
+        "-nosound",
         "-connect=127.0.0.1",
         f"-port={num(p['port'], 2302)}",
         f"-profiles={profile_dir / f'hc{index}'}",

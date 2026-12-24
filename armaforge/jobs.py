@@ -1,5 +1,4 @@
 """Background jobs (SteamCMD runs etc.) with captured console output and stdin input."""
-import os
 import subprocess
 import threading
 import time
@@ -33,6 +32,9 @@ class Job:
         self.started = time.time()
         self.ended = None
         self.proc = None
+        self.waiting = ""  # what SteamCMD is waiting for the user to do, shown in the web console
+        self.updates_server = False
+        self.failed = False  # set by on_exit: SteamCMD ends with code 0 even when a mod was not downloaded
 
     # ------------------------------------------------------------------
     def _masked(self, text):
@@ -58,7 +60,7 @@ class Job:
                 bufsize=0,
                 **osdep.popen_kwargs(),
             )
-        except OSError as e:
+        except (OSError, ValueError) as e:  # ValueError: e.g. a NUL character in an argument
             self.emit(f"!! Could not start: {e}")
             self._finish(-1)
             return self
@@ -89,8 +91,6 @@ class Job:
 
     def _finish(self, code):
         self.exit_code = code
-        self.ended = time.time()
-        self.status = "done" if code == 0 else "failed"
         self.emit(f"== finished with exit code {code}")
         log(f"Job '{self.title}' finished with exit code {code}")
         try:
@@ -102,11 +102,19 @@ class Job:
         finally:
             if self.holds_steam_lock and steam_lock.locked():
                 steam_lock.release()
+            # last: the page stops reading once this says done, and must not miss the lines above
+            self.ended = time.time()
+            self.status = "done" if code == 0 and not self.failed else "failed"
 
     def send_input(self, text):
-        if self.proc and self.proc.poll() is None:
-            self.proc.stdin.write((text + "\n").encode())
-            self.proc.stdin.flush()
+        if self.proc and self.proc.stdin and self.proc.poll() is None:
+            text = " ".join(str(text).split("\n")).replace("\r", "").strip()  # one line only
+            try:
+                self.proc.stdin.write((text + "\n").encode())
+                self.proc.stdin.flush()
+            except OSError:  # it ended just now
+                return False
+            self.waiting = ""
             self.emit("> (input sent)")
             return True
         return False
@@ -123,44 +131,56 @@ class Job:
             lines = [{"seq": s, "text": t} for s, t in self.lines if s > since]
         return {
             "id": self.id, "title": self.title, "status": self.status,
+            "waiting": self.waiting if self.status == "running" else "",
             "exit_code": self.exit_code, "started": self.started, "ended": self.ended,
             "lines": lines,
         }
 
 
+BUSY = "SteamCMD is already running another job. Wait for it to finish."
+
+
 def run(title, args, cwd=None, mask=(), on_exit=None, steam=False):
     if steam and not steam_lock.acquire(blocking=False):
-        raise RuntimeError("SteamCMD is already running another job. Wait for it to finish.")
+        raise RuntimeError(BUSY)
     job = Job(title, args, cwd=cwd, mask=mask, on_exit=on_exit, holds_steam_lock=steam)
     with _jobs_lock:
         _jobs[job.id] = job
         # keep only the 30 most recent jobs
         if len(_jobs) > 30:
             for old in sorted(_jobs.values(), key=lambda j: j.started)[:-30]:
-                if old.status != "running":
+                if old.status not in ("starting", "running"):
                     _jobs.pop(old.id, None)
     log(f"Job started: {title}")
     return job.start()
 
 
-def run_python(title, fn):
+def run_python(title, fn, steam=False):
     """Run a Python callable as a job; fn receives the job and calls job.emit()."""
-    job = Job(title, [title])
+    if steam and not steam_lock.acquire(blocking=False):
+        raise RuntimeError(BUSY)
+    job = Job(title, [title], holds_steam_lock=steam)
     with _jobs_lock:
         _jobs[job.id] = job
 
     def worker():
         job.status = "running"
+        code = 0
         try:
             fn(job)
-            job._finish(0)
         except Exception as e:  # noqa: BLE001
             job.emit(f"!! {e}")
-            job._finish(1)
+            code = 1
+        job._finish(code)
 
     threading.Thread(target=worker, daemon=True).start()
     log(f"Job started: {title}")
     return job
+
+
+def server_update_running():
+    """True while SteamCMD is changing the Arma 3 server files."""
+    return any(j.updates_server and j.status in ("starting", "running") for j in list(_jobs.values()))
 
 
 def get(job_id):

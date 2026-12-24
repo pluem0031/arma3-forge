@@ -18,9 +18,17 @@ def mission_dir():
     arma = (settings.get().get("arma_dir") or "").strip()
     if not arma or not Path(arma).is_dir():
         raise RuntimeError("Arma 3 server folder is not set (Settings).")
-    d = Path(arma) / "MPMissions"
+    d = folder(arma)
     d.mkdir(exist_ok=True)
     return d
+
+
+def folder(arma):
+    """The mission folder in whatever upper/lower case it exists (matters on Linux)."""
+    for d in Path(arma).iterdir():
+        if d.name.lower() == "mpmissions" and d.is_dir():
+            return d
+    return Path(arma) / "mpmissions"
 
 
 def check_name(name):

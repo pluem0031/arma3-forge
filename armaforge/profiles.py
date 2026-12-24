@@ -1,4 +1,5 @@
 """Server profiles: settings, config file generation, launch/stop, RPT logs."""
+import codecs
 import copy
 import re
 import subprocess
@@ -7,8 +8,9 @@ import time
 import uuid
 from pathlib import Path
 
-from . import a2s, configgen, mods, osdep, settings
-from .util import DATA, load_json, log, pid_alive, save_json
+from . import a2s, cfgsync, configgen, jobs, mods, osdep, settings
+from . import missions as missionfiles
+from .util import DATA, load_json, log, save_json
 
 PROFILES_DIR = DATA / "profiles"
 
@@ -17,7 +19,7 @@ PROFILES_DIR = DATA / "profiles"
 ALLOWED_EXES = ("arma3server_x64.exe", "arma3server.exe", "arma3serverprofiling_x64.exe")
 ALLOWED_EXES_LINUX = ("arma3server_x64", "arma3server")
 # Profile fields that decide what runs on this PC: only the owner may change them.
-OWNER_ONLY_FIELDS = (("executable",), ("launch", "extra_args"))
+OWNER_ONLY_FIELDS = (("executable",), ("launch", "extra_args"), ("launch", "be_path"))  # be_path: a DLL is loaded from it
 RUNTIME_FILE = DATA / "runtime.json"
 _lock = threading.RLock()
 
@@ -49,18 +51,22 @@ DEFAULT_PROFILE = {
         "drawing_in_map": True, "skip_lobby": False, "required_build": 0,
         "netlog": False, "log_file": "server_console.log", "timestamp_format": "short",
         "motd": "", "motd_interval": 5, "extra_config": "",
+        "arma_units_timeout": 30, "mission_http_url": "",
+        "on_user_connected": "", "on_user_disconnected": "", "double_id_detected": "", "on_user_kicked": "",
+        "on_unsigned_data": "", "on_hacked_data": "", "on_different_data": "",
     },
     "headless": {"enabled": False, "count": 1, "headless_ips": "127.0.0.1", "local_ips": "127.0.0.1"},
     "basic": {
         "language": "English", "max_msg_send": 128, "max_size_guaranteed": 512,
         "max_size_nonguaranteed": 256, "min_bandwidth": 131072, "max_bandwidth": 10000000000,
         "min_error_to_send": 0.001, "min_error_to_send_near": 0.01, "max_custom_file_size": 0,
-        "terrain_grid": 25, "view_distance": 2000,
+        "terrain_grid": 25, "view_distance": 2000, "max_packet_size": 1400,
     },
     "launch": {
         "max_mem": 0, "cpu_count": 0, "ex_threads": 0, "enable_ht": False, "huge_pages": False,
         "load_mission_to_memory": False, "enable_steam_logs": False, "no_logs": False,
         "be_path": "", "keys_folder": "", "extra_args": "",
+        "limit_fps": 0, "dlc": [],  # dlc: Creator DLC folders, see configgen.DLCS
     },
     "difficulty": {
         "reducedDamage": 0, "groupIndicators": 0, "friendlyTags": 0, "enemyTags": 0,
@@ -110,16 +116,36 @@ def _merge(base, override):
 
 
 def _file(pid):
-    if not pid.isalnum():
+    if not re.fullmatch(r"[A-Za-z0-9]+", str(pid)):
         raise RuntimeError("bad profile id")
     return PROFILES_DIR / f"{pid}.json"
 
 
-def list_profiles():
+_bad_files = set()
+
+
+def _all(strict=False):
+    """Every profile. A file that can't be read is logged and left out, so it doesn't take the others
+    down with it; strict=True raises instead (for code that deletes what no profile uses)."""
     PROFILES_DIR.mkdir(parents=True, exist_ok=True)
     out = []
     for f in sorted(PROFILES_DIR.glob("*.json")):
-        p = get(f.stem)
+        try:
+            out.append(get(f.stem))
+        except KeyError:  # deleted just now
+            continue
+        except Exception as e:  # noqa: BLE001 - not JSON, wrong structure, odd file name
+            if strict:
+                raise RuntimeError(f"อ่านไฟล์โปรไฟล์ data/profiles/{f.name} ไม่ได้ จึงหยุดไว้ก่อน: {e}")
+            if f.name not in _bad_files:
+                _bad_files.add(f.name)
+                log(f"Profile file data/profiles/{f.name} can't be read and is skipped: {e}", "ERROR")
+    return out
+
+
+def list_profiles():
+    out = []
+    for p in _all():
         out.append({"id": p["id"], "name": p["name"], "port": p["port"], "running": is_running(p["id"])})
     return out
 
@@ -128,9 +154,23 @@ def get(pid):
     raw = load_json(_file(pid), None)
     if raw is None:
         raise KeyError(pid)
+    if not isinstance(raw, dict):
+        raise ValueError("not a profile")
+    for k, v in DEFAULT_PROFILE.items():  # a broken section falls back to its defaults
+        if isinstance(v, (dict, list)) and k in raw and not isinstance(raw[k], type(v)):
+            raw.pop(k)
     p = _merge(DEFAULT_PROFILE, raw)
     p["id"] = pid
+    _fix_imported_size(p)
     return p
+
+
+def _fix_imported_size(p):
+    """Profiles imported before this was fixed hold FASTER's KB number where bytes are meant, while the
+    text the server uses is right. Show the real value, so nobody applies 1024 bytes by mistake."""
+    text, kb = p["manual"].get("basic_cfg"), p["basic"].get("max_custom_file_size")
+    if text and kb and re.search(rf"(?im)^\s*MaxCustomFileSize\s*=\s*{kb}000\s*;", text):
+        p["basic"]["max_custom_file_size"] = kb * 1000
 
 
 def create(name, copy_from=None):
@@ -144,19 +184,99 @@ def create(name, copy_from=None):
     return get(pid)
 
 
+GENERATORS = {"server_cfg": configgen.server_cfg, "basic_cfg": configgen.basic_cfg,
+              "arma3profile": configgen.arma3profile}
+
+
+def check_port(value):
+    try:
+        port = int(value)
+    except (TypeError, ValueError, OverflowError):
+        port = 0
+    if not 1 <= port <= 65530 or port != float(value):
+        raise ValueError("พอร์ตต้องเป็นตัวเลข 1-65530 (ปกติคือ 2302)")
+    return port
+
+
+def _check_data(data):
+    """Refuse values of the wrong kind: once saved, they would break the profile."""
+    if not isinstance(data, dict):
+        raise ValueError("ข้อมูลโปรไฟล์ไม่ถูกต้อง")
+    # dir_name is a folder on disk and is set once, when the profile is made
+    data = {k: v for k, v in data.items() if k in DEFAULT_PROFILE and k != "dir_name"}
+    for k, v in data.items():
+        want = DEFAULT_PROFILE[k]
+        if isinstance(want, (dict, list)) and not isinstance(v, type(want)):
+            raise ValueError(f"ข้อมูลโปรไฟล์ไม่ถูกต้อง: {k}")
+        if isinstance(want, dict):
+            for k2, v2 in v.items():
+                want2 = want.get(k2)
+                if isinstance(want2, list) != isinstance(v2, list) or isinstance(v2, dict):
+                    raise ValueError(f"ข้อมูลโปรไฟล์ไม่ถูกต้อง: {k}.{k2}")
+    if "name" in data:
+        data["name"] = str(data["name"] or "").strip()[:200] or "New profile"
+    if "mods" in data:
+        if not all(isinstance(e, dict) and isinstance(e.get("id"), str) for e in data["mods"]):
+            raise ValueError("ข้อมูลโปรไฟล์ไม่ถูกต้อง: mods")
+    if not all(isinstance(x, dict) and isinstance(x.get("template"), str)
+               for x in data.get("missions", {}).get("list", [])):
+        raise ValueError("ข้อมูลโปรไฟล์ไม่ถูกต้อง: missions.list")
+    if not all(v is None or isinstance(v, str) for v in data.get("manual", {}).values()):
+        raise ValueError("ข้อมูลโปรไฟล์ไม่ถูกต้อง: manual")
+    known = configgen.DLCS + ("ef",)
+    if not all(x in known for x in data.get("launch", {}).get("dlc", [])):
+        raise ValueError("ไม่รู้จัก Creator DLC นี้")
+    if "count" in data.get("headless", {}):
+        hc_count(data["headless"]["count"], strict=True)
+    return data
+
+
+MAX_HC = 20
+
+
+def hc_count(value, strict=False):
+    n = configgen.num(value, -1)
+    if strict and (n != int(n) or not 0 <= n <= MAX_HC):
+        raise ValueError(f"จำนวน Headless Client ต้องเป็นตัวเลข 0-{MAX_HC}")
+    return max(1, min(MAX_HC, int(n)))
+
+
 def update(pid, data):
     with _lock:
-        p = get(pid)
-        data = {k: v for k, v in data.items() if k in DEFAULT_PROFILE}
+        old = p = get(pid)
+        data = _check_data(data)
         if "executable" in data:
             data["executable"] = check_executable(data["executable"])
+        if "port" in data:
+            data["port"] = check_port(data["port"])
         p = _merge(p, data)
         if "mods" in data:
             p["mods"] = data["mods"]
         if "missions" in data and "list" in data["missions"]:
             p["missions"]["list"] = data["missions"]["list"]
+        for key, gen in GENERATORS.items():  # manual text: carry over what was changed in the form
+            if p["manual"].get(key) is not None:
+                p["manual"][key] = cfgsync.carry(p["manual"][key], gen(old), gen(p))
         save_json(_file(pid), p)
         return p
+
+
+def differences(p):
+    """Settings where a manual text (what the server uses) says something else than the form."""
+    return [{**d, "panel": key} for key, gen in GENERATORS.items() if p["manual"].get(key) is not None
+            for d in cfgsync.differences(p["manual"][key], gen(p))]
+
+
+def take_form(pid, panel, key):
+    """Put the form's value for one setting into the manual text."""
+    with _lock:
+        p = get(pid)
+        if panel not in GENERATORS or p["manual"].get(panel) is None:
+            raise ValueError("ส่วนนี้ไม่ได้ใช้ manual edit")
+        p["manual"][panel] = cfgsync.take_form(p["manual"][panel], GENERATORS[panel](p), str(key))
+        save_json(_file(pid), p)
+    write_files(pid)
+    return p
 
 
 def delete(pid):
@@ -166,12 +286,8 @@ def delete(pid):
     log(f"Deleted profile {pid}")
 
 
-def used_mod_ids():
-    ids = set()
-    for f in PROFILES_DIR.glob("*.json"):
-        for e in get(f.stem)["mods"]:
-            ids.add(e["id"])
-    return ids
+def used_mod_ids(strict=False):
+    return {e["id"] for p in _all(strict) for e in p["mods"]}
 
 
 # ---------------------------------------------------------------- files
@@ -212,6 +328,7 @@ def preview(pid):
     out = generated(p)
     out["command_line"] = command_line(p)
     out["manual"] = {k: v is not None for k, v in (p.get("manual") or {}).items()}
+    out["differences"] = differences(p)
     return out
 
 
@@ -233,9 +350,43 @@ def _runtime():
     return load_json(RUNTIME_FILE, dict)
 
 
+def _alive(r, pid=None):
+    """Is this PID (default: the server's) still the Arma process that launch started?"""
+    return bool(r) and osdep.is_arma_server(pid or r.get("server_pid"), r.get("started"))
+
+
 def is_running(pid):
-    r = _runtime().get(pid)
-    return bool(r and pid_alive(r.get("server_pid")))
+    return _alive(_runtime().get(pid))
+
+
+def running():
+    """[(id, profile, runtime entry)] of every running server."""
+    out = []
+    for pid, r in _runtime().items():
+        if _alive(r):
+            try:
+                out.append((pid, get(pid), r))
+            except KeyError:
+                pass
+    return out
+
+
+def mods_in_use(ids):
+    """{mod id: [server names]} for mods that a running server has loaded (its files are locked)."""
+    out = {}
+    for _, p, r in running():
+        ticked = {e["id"] for e in p["mods"] if e.get("client") or e.get("server") or e.get("hc")}
+        for i in set(map(str, ids)) & (ticked | set(r.get("mods") or [])):
+            out.setdefault(i, []).append(p["name"])
+    return out
+
+
+def require_mods_free(ids, what):
+    busy = mods_in_use(ids)
+    if busy:
+        names = ", ".join((mods.get(i) or {}).get("name", i) for i in busy)
+        servers = ", ".join(sorted({n for v in busy.values() for n in v}))
+        raise RuntimeError(f"{what}ไม่ได้: เซิร์ฟ {servers} กำลังใช้ {names} อยู่ กด Stop เซิร์ฟก่อน")
 
 
 def _spawn(args, arma, log_dir):
@@ -274,7 +425,15 @@ def launch(pid):
     with _lock:
         if is_running(pid):
             raise RuntimeError("This server is already running.")
+        if jobs.server_update_running():
+            raise RuntimeError("กำลังอัปเดตไฟล์เซิร์ฟ Arma 3 อยู่ รอให้เสร็จก่อนแล้วค่อยเปิดเซิร์ฟ")
         p = get(pid)
+        port = check_port(p["port"])
+        for _, other, r in running():
+            used = int(r.get("port") or other["port"])
+            if abs(used - port) < 5:  # one server uses its port up to +4
+                raise RuntimeError(f"พอร์ต {port} ชนกับเซิร์ฟ {other['name']} ที่เปิดอยู่ (ใช้ {used}-{used + 4}) "
+                                   "เปลี่ยนพอร์ตให้ห่างกันอย่างน้อย 5 หรือ Stop เซิร์ฟนั้นก่อน")
         s = settings.get()
         arma = Path(s["arma_dir"] or ".")
         try:  # also catches profiles saved before this check existed, or edited by hand / imported
@@ -295,6 +454,21 @@ def launch(pid):
         mods_by_id = {m["id"]: m for m in mods.all_mods()}
         enabled = [mods_by_id[e["id"]] for e in p["mods"]
                    if e["id"] in mods_by_id and (e.get("client") or e.get("server") or e.get("hc"))]
+        gone = [e["id"] for e in p["mods"] if e["id"] not in mods_by_id
+                and (e.get("client") or e.get("server") or e.get("hc"))]
+        if gone:
+            raise RuntimeError(f"โปรไฟล์นี้ติ๊กม็อดที่ถูกลบออกจากคลังแล้ว {len(gone)} ตัว: " + ", ".join(gone)
+                               + " - เพิ่มม็อดกลับที่หน้า Arma Mods หรือเอาออกในแท็บ Mods ของโปรไฟล์ แล้วกด Save")
+        no_dlc = [x for x in p["launch"].get("dlc") or [] if not (arma / x).is_dir()]
+        if no_dlc:
+            raise RuntimeError("ไม่พบไฟล์ Creator DLC ในโฟลเดอร์เซิร์ฟ: " + ", ".join(no_dlc)
+                               + " - เลือก Branch เป็น Creator DLC ที่หน้า Steam Updater แล้วกด Install / Update Server")
+        ready = [m["id"] for m in enabled if m.get("staged_ok")]
+        if ready:  # updates downloaded while a server was using the mod
+            busy = mods_in_use(ready)
+            mods.install_staged([i for i in ready if i not in busy])
+            mods_by_id = {m["id"]: m for m in mods.all_mods()}
+            enabled = [mods_by_id[m["id"]] for m in enabled]
         missing = [m["name"] for m in enabled if not m.get("path") or not Path(m["path"]).is_dir()]
         if missing:
             raise RuntimeError(f"ม็อดที่เปิดใช้ในโปรไฟล์นี้ยังไม่ได้ดาวน์โหลด {len(missing)} ตัว: "
@@ -309,29 +483,51 @@ def launch(pid):
             raise RuntimeError(f"Server executable must be inside the Arma 3 folder: {exe}")
         log("Launching: " + subprocess.list2cmdline(args))
         proc = _spawn(args, arma, d)
-        hc_pids = []
+        run = {"server_pid": proc.pid, "hc_pids": [], "started": time.time(),
+               "port": port, "mods": [m["id"] for m in enabled]}
+        _save_run(pid, run)  # right away: whatever happens next, the panel can show and stop this server
         if p["headless"].get("enabled"):
             time.sleep(2)
-            for i in range(1, int(p["headless"].get("count") or 1) + 1):
-                a = configgen.hc_args(p, d, mods_by_id, i)
-                a[0] = str(exe)
-                (d / f"hc{i}").mkdir(exist_ok=True)
-                hc_pids.append(_spawn(a, arma, d / f"hc{i}").pid)
-        rt = _runtime()
-        rt[pid] = {"server_pid": proc.pid, "hc_pids": hc_pids, "started": time.time()}
-        save_json(RUNTIME_FILE, rt)
-        return rt[pid]
+            for i in range(1, hc_count(p["headless"].get("count")) + 1):
+                try:
+                    a = configgen.hc_args(p, d, mods_by_id, i)
+                    a[0] = str(exe)
+                    (d / f"hc{i}").mkdir(exist_ok=True)
+                    run["hc_pids"].append(_spawn(a, arma, d / f"hc{i}").pid)
+                except (OSError, ValueError) as e:  # the server itself is up: keep it
+                    log(f"Headless client {i} of {p['name']} could not start: {e}", "ERROR")
+            _save_run(pid, run)
+        return run
+
+
+def _save_run(pid, run):
+    rt = _runtime()
+    if run is None:
+        rt.pop(pid, None)
+    else:
+        rt[pid] = run
+    save_json(RUNTIME_FILE, rt)
+
+
+STOP_WAIT = 15
 
 
 def stop(pid):
-    rt = _runtime()
-    r = rt.pop(pid, None)
-    if not r:
-        return False
-    for p in [r.get("server_pid")] + list(r.get("hc_pids") or []):
-        if p and pid_alive(p):
-            osdep.kill_tree(p)
-    save_json(RUNTIME_FILE, rt)
+    with _lock:
+        r = _runtime().get(pid)
+        if not r:
+            return False
+        pids = [x for x in [r.get("server_pid")] + list(r.get("hc_pids") or []) if x and _alive(r, x)]
+        for x in pids:
+            osdep.kill_tree(x)
+        end = time.time() + STOP_WAIT  # until they are gone, their port and mod files are still in use
+        while pids and time.time() < end:
+            pids = [x for x in pids if _alive(r, x)]
+            if pids:
+                time.sleep(0.2)
+        if pids:  # stays listed as running, so it can be stopped again
+            raise RuntimeError("หยุดเซิร์ฟไม่สำเร็จ โปรเซสยังทำงานอยู่ (PID " + ", ".join(map(str, pids)) + ") ลองกด Stop อีกครั้ง")
+        _save_run(pid, None)
     log(f"Stopped server for profile {pid}")
     return True
 
@@ -339,43 +535,50 @@ def stop(pid):
 def status():
     out = []
     rt = _runtime()
-    for f in sorted(PROFILES_DIR.glob("*.json")):
-        p = get(f.stem)
+    for p in _all():
         r = rt.get(p["id"]) or {}
-        running = bool(r) and pid_alive(r.get("server_pid"))
+        running = _alive(r)
         item = {
             "id": p["id"], "name": p["name"], "port": p["port"], "running": running,
             "started": r.get("started") if running else None,
             "server_pid": r.get("server_pid") if running else None,
-            "hc_running": sum(1 for h in r.get("hc_pids", []) if pid_alive(h)) if running else 0,
+            "hc_running": sum(1 for h in r.get("hc_pids", []) if _alive(r, h)) if running else 0,
             "query": None,
         }
         if running:
-            item["query"] = a2s.query("127.0.0.1", int(p["port"]) + 1)
+            item["query"] = a2s.query("127.0.0.1", int(r.get("port") or p["port"]) + 1)
         out.append(item)
     return out
 
 
 # ---------------------------------------------------------------- logs & missions
-def rpt(pid, offset=-1):
+def rpt(pid, offset=-1, name=None):
+    """name = the log file the viewer was reading; a newer file (server restarted) starts from its top."""
     d = profile_dir(pid)
     files = sorted(d.glob("*.rpt"), key=lambda f: f.stat().st_mtime) if d.is_dir() else []
     if not files:
         return {"file": None, "offset": 0, "text": ""}
     f = files[-1]
     size = f.stat().st_size
+    if name and name != f.name:
+        offset = 0
     if offset < 0 or offset > size:
         offset = max(0, size - 64 * 1024)
     with open(f, "rb") as fh:
         fh.seek(offset)
         data = fh.read(256 * 1024)
-    return {"file": f.name, "offset": offset + len(data), "text": data.decode("utf-8", errors="replace")}
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    text = dec.decode(data)
+    half = len(dec.getstate()[0])  # a character cut in two at the end is read again next time
+    return {"file": f.name, "offset": offset + len(data) - half, "text": text}
 
 
 def missions():
     arma = (settings.get().get("arma_dir") or "").strip()
-    d = Path(arma) / "mpmissions"
-    if not arma or not d.is_dir():
+    if not arma or not Path(arma).is_dir():
+        return []
+    d = missionfiles.folder(arma)
+    if not d.is_dir():
         return []
     out = []
     for f in sorted(d.iterdir()):

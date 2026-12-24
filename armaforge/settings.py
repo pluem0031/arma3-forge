@@ -1,4 +1,6 @@
 """Global app settings (Steam Updater / paths), stored in data/settings.json."""
+from pathlib import Path
+
 from . import osdep
 from .util import DATA, ROOT, load_json, save_json, protect_secret
 
@@ -31,7 +33,28 @@ DEFAULTS = {
 def get():
     s = dict(DEFAULTS)
     s.update(load_json(SETTINGS_FILE, {}))
+    if not str(s["steamcmd_dir"] or "").strip():
+        s["steamcmd_dir"] = DEFAULTS["steamcmd_dir"]  # "" would mean Arma Forge's own folder
     return s
+
+
+def _clean(key, value):
+    """The right type for each setting; paths may be pasted with quotes around them."""
+    want = DEFAULTS[key]
+    if isinstance(want, bool):
+        return bool(value)
+    if isinstance(want, list):
+        if not isinstance(value, list):
+            raise ValueError(f"{key} must be a list")
+        return [x for x in (str(v or "").strip().strip('"').strip() for v in value) if x]
+    if isinstance(value, (dict, list)):
+        raise ValueError(f"{key} must be text")
+    text = str(value if value is not None else "").strip()
+    if key.endswith("_dir"):
+        text = text.strip('"').strip()
+        if text and not Path(text).is_absolute():
+            raise ValueError(f"ต้องใส่ path เต็ม เช่น C:\\arma3 (ค่าที่ใส่: {text})")
+    return text
 
 
 def public():
@@ -49,7 +72,7 @@ def update(changes: dict):
         if key == "steam_pass_enc":
             continue
         if key in changes:
-            s[key] = changes[key]
+            s[key] = _clean(key, changes[key])
     if "steam_pass" in changes:
         # empty string clears the stored password (use SteamCMD's cached login instead)
         s["steam_pass_enc"] = protect_secret(changes["steam_pass"] or "")

@@ -49,7 +49,12 @@ const fmtUptime = (t) => { if (!t) return "-"; const s = Math.floor(Date.now() /
 
 // ------------------------------------------------------------------ polling registry
 let timers = [];
-function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
+/** Run fn now and every ms; skips a turn while the last one is still waiting for its answer. */
+function every(ms, fn) {
+  let busy = false;
+  const run = async () => { if (busy) return; busy = true; try { await fn(); } catch { /* next turn */ } finally { busy = false; } };
+  run(); timers.push(setInterval(run, ms));
+}
 function clearTimers() { timers.forEach(clearInterval); timers = []; }
 
 // ------------------------------------------------------------------ forms
@@ -66,6 +71,8 @@ function field(obj, [path, label, type = "text", extra = {}], onChange) {
   }
   let input;
   if (type === "select") {
+    const known = extra.options.some(([v]) => String(v) === String(val));
+    if (!known && val !== "" && val != null) extra = { ...extra, options: [...extra.options, [val, String(val)]] };
     input = h("select", { onchange: (e) => set(isNaN(+e.target.value) || e.target.value === "" ? e.target.value : +e.target.value) },
       extra.options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(val) ? "selected" : null }, l)));
   } else if (type === "textarea") {
@@ -85,6 +92,17 @@ function section(title, obj, fields, onChange) {
   return h("div", { class: "card" }, h("h3", {}, title), h("div", { class: "grid" }, fields.map((f) => field(obj, f, onChange))));
 }
 
+/** navigator.clipboard only exists on https and localhost; fall back to the old way elsewhere. */
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* try below */ }
+  const t = h("textarea", { value: text, class: "offscreen" });
+  document.body.append(t); t.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { /* not allowed */ }
+  t.remove();
+  return ok;
+}
+
 // ------------------------------------------------------------------ job console
 function jobConsole(container) {
   const box = h("div", { class: "console" });
@@ -93,26 +111,31 @@ function jobConsole(container) {
   const input = h("input", { placeholder: "Steam Guard code / ข้อความที่จะส่งให้ SteamCMD" });
   const send = h("button", { onclick: async () => { if (!job) return; await act(() => api("POST", `/api/jobs/${job}/input`, { text: input.value })); input.value = ""; } }, "ส่ง");
   const kill = h("button", { class: "danger", onclick: () => job && act(() => api("POST", `/api/jobs/${job}/kill`), "หยุดงานแล้ว") }, "หยุด");
-  let job = null, since = 0, timer = null;
+  let job = null, since = 0, timer = null, waiting = false, busy = false;
   container.append(h("div", { class: "card" },
     h("div", { class: "row" }, h("h3", {}, "Console Output"), h("span", { class: "spacer" }), title, status),
     box, h("div", { class: "row" }, input, send, kill)));
   async function poll() {
-    if (!job) return;
+    if (!job || busy) return;
+    busy = true;
+    const id = job;
     try {
-      const j = await api("GET", `/api/jobs/${job}?since=${since}`);
+      const j = await api("GET", `/api/jobs/${id}?since=${since}`);
+      if (id !== job) return; // another job was attached meanwhile
       title.textContent = j.title;
-      status.textContent = j.status;
+      status.textContent = j.waiting ? "รอยืนยัน Steam Guard" : j.status;
+      if (j.waiting && !waiting) input.focus();
+      waiting = !!j.waiting;
       status.className = "badge " + (j.status === "done" ? "ok" : j.status === "failed" ? "bad" : "warn");
       const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
       for (const l of j.lines) { box.append(l.text + "\n"); since = l.seq; }
       if (atBottom) box.scrollTop = box.scrollHeight;
       if (j.status !== "running" && j.status !== "starting") { clearInterval(timer); timer = null; }
-    } catch { /* ignore */ }
+    } catch { /* ignore */ } finally { busy = false; }
   }
   return {
     attach(info) {
-      if (!info) return;
+      if (!info || !box.isConnected || info.id === job) return;
       job = info.id; since = 0; box.textContent = "";
       clearInterval(timer); timer = setInterval(poll, 1000); timers.push(timer); poll();
     },
@@ -137,9 +160,9 @@ function markActive() {
 }
 function go(page) {
   current = page; location.hash = page; clearTimers(); markActive();
-  main().textContent = "";
+  main().replaceWith(h("main", { id: "main", class: main().className }));
   const [name, arg] = page.split(":");
-  ({ status: pageStatus, steam: pageSteam, mods: pageMods, profile: pageProfile, logs: pageLogs, settings: pageSettings, admins: pageAdmins, missions: pageMissions, scoreboard: pageScoreboard }[name] || pageStatus)(arg);
+  ({ status: pageStatus, steam: pageSteam, mods: pageMods, profile: pageProfile, logs: pageLogs, settings: pageSettings, admins: pageAdmins, missions: pageMissions, scoreboard: pageScoreboard }[name] || pageStatus)(arg)?.catch?.((e) => toast(e.message, true));
 }
 
 // ------------------------------------------------------------------ Server Status
@@ -147,7 +170,12 @@ function pageStatus() {
   const wrap = h("div", { class: "cards" });
   const jobsBox = h("div");
   main().append(h("h2", {}, "Server Status"), wrap, h("h3", {}, "งานที่กำลังทำ"), jobsBox);
-  every(5000, async () => {
+  const press = (id, what, msg) => async (e) => {
+    e.target.disabled = true;
+    await act(() => api("POST", `/api/profiles/${id}/${what}`), msg);
+    refreshProfileLinks().catch(() => {}); draw();
+  };
+  const draw = async () => {
     const s = await api("GET", "/api/status").catch(() => null);
     if (!s) return;
     wrap.textContent = "";
@@ -162,25 +190,33 @@ function pageStatus() {
         h("p", { class: "muted" }, v.running ? `PID ${v.server_pid} · uptime ${fmtUptime(v.started)} · HC ${v.hc_running}` : ""),
         h("div", { class: "row" },
           v.running
-            ? h("button", { class: "danger", onclick: () => act(() => api("POST", `/api/profiles/${v.id}/stop`), "หยุดเซิร์ฟแล้ว").then(refreshProfileLinks) }, "Stop")
-            : h("button", { class: "primary", onclick: () => act(() => api("POST", `/api/profiles/${v.id}/launch`), "เปิดเซิร์ฟแล้ว").then(refreshProfileLinks) }, "Launch"),
+            ? h("button", { class: "danger", onclick: press(v.id, "stop", "หยุดเซิร์ฟแล้ว") }, "Stop")
+            : h("button", { class: "primary", onclick: press(v.id, "launch", "เปิดเซิร์ฟแล้ว") }, "Launch"),
           h("button", { onclick: () => go("profile:" + v.id) }, "Edit"))));
     }
     jobsBox.textContent = "";
     if (!s.jobs.length) jobsBox.append(h("p", { class: "muted" }, "ไม่มี"));
     for (const j of s.jobs) jobsBox.append(h("div", { class: "card row" }, h("span", {}, j.title), h("span", { class: "spacer" }), h("span", { class: "badge warn" }, j.status)));
-  });
+  };
+  every(5000, draw);
 }
 
 // ------------------------------------------------------------------ Steam Updater
 async function pageSteam() {
+  const root = main();
   const s = await api("GET", "/api/settings");
+  if (root !== main()) return;
   s.steam_pass = "";
   let passTouched = false;
   const branchOpts = [["stable", "Stable"], ["creatordlc", "Creator DLC"], ["contact", "Contact"], ["profiling", "Performance / Profiling"], ["custom", "Custom beta…"]];
   const save = async () => {
     const body = { ...s }; if (!passTouched) delete body.steam_pass;
     const r = await api("PUT", "/api/settings", body); passTouched = false; return r;
+  };
+  // admins may start updates but only the owner can change these settings, so don't try to save for them
+  const run = async (start) => {
+    if (me.role === "owner" && !(await act(save))) return;
+    con.c.attach(await act(start));
   };
   const guard = h("input", { placeholder: "Steam Guard code (ถ้ามี)" });
   const con = h("div");
@@ -201,10 +237,10 @@ async function pageSteam() {
     ]),
     h("div", { class: "card row" },
       h("button", { onclick: () => act(save, "บันทึกแล้ว") }, "💾 Save settings"),
-      h("button", { onclick: async () => { await act(save); const j = await act(() => api("POST", "/api/steamcmd/install")); con.c.attach(j); } }, "Install SteamCMD"),
+      h("button", { onclick: () => run(() => api("POST", "/api/steamcmd/install")) }, "Install SteamCMD"),
       h("span", { class: "spacer" }), guard,
-      h("button", { onclick: async () => { await act(save); const j = await act(() => api("POST", "/api/steam/login", { guard_code: guard.value })); con.c.attach(j); } }, "Test login"),
-      h("button", { class: "primary", onclick: async () => { await act(save); const j = await act(() => api("POST", "/api/server/update", { guard_code: guard.value })); con.c.attach(j); } }, "⬇ Install / Update Server")),
+      h("button", { onclick: () => run(() => api("POST", "/api/steam/login", { guard_code: guard.value })) }, "Test login"),
+      h("button", { class: "primary", onclick: () => run(() => api("POST", "/api/server/update", { guard_code: guard.value })) }, "⬇ Install / Update Server")),
     con);
   con.c = jobConsole(con);
   const running = (await api("GET", "/api/jobs")).find((j) => j.status === "running");
@@ -263,12 +299,12 @@ async function pageMods() {
   presetFile.onchange = async () => {
     const f = presetFile.files[0]; if (!f) return;
     const html = await f.text();
-    await runJob(() => api("POST", "/api/mods/import-preset", { html }), (r) => `นำเข้า ${r.ids.length} ม็อด`);
+    await runJob(() => api("POST", "/api/mods/import-preset", { html }), (r) => r.warning || `นำเข้า ${r.ids.length} ม็อด`);
     presetFile.value = "";
   };
   main().append(h("h2", {}, "Arma Mods"),
     h("div", { class: "card" },
-      h("div", { class: "row" }, addText, h("button", { class: "primary", onclick: () => runJob(() => api("POST", "/api/mods/steam", { text: addText.value }), (r) => `เพิ่ม ${r.added.length} ม็อด`) }, "＋ Add Workshop mod")),
+      h("div", { class: "row" }, addText, h("button", { class: "primary", onclick: () => runJob(() => api("POST", "/api/mods/steam", { text: addText.value }), (r) => r.warning || `เพิ่ม ${r.added.length} ม็อด`) }, "＋ Add Workshop mod")),
       h("div", { class: "row" }, localPath,
         h("button", { onclick: () => runJob(() => api("POST", "/api/mods/local", { path: localPath.value }), "เพิ่มม็อด local แล้ว") }, "📁 Add local mod"),
         h("button", { onclick: () => runJob(() => api("POST", "/api/mods/scan-local"), (r) => `เจอ ${r.added.length} ม็อด`) }, "Scan local folders")),
@@ -315,6 +351,7 @@ async function pageMods() {
     statusCells.clear();
     const mods = await api("GET", "/api/mods").catch((e) => { toast(e.message, true); return []; });
     tableBox.textContent = "";
+    for (const id of selected) if (!mods.some((m) => m.id === id)) selected.delete(id); // deleted meanwhile
     const selBar = h("div", { class: "row" },
       h("span", { class: "muted" }, `${mods.length} ม็อด`), h("span", { class: "spacer" }),
       h("button", { onclick: () => selected.size && runJob(() => api("POST", "/api/mods/download", { ids: [...selected] }), "เริ่มอัปเดต") }, "Update selected"),
@@ -323,6 +360,7 @@ async function pageMods() {
     const rows = mods.map((m) => {
       const cb = h("input", { type: "checkbox", checked: selected.has(m.id), onchange: (e) => e.target.checked ? selected.add(m.id) : selected.delete(m.id) });
       const status = !m.installed ? h("span", { class: "badge bad" }, "Not installed")
+        : m.staged_ok ? h("span", { class: "badge warn" }, "โหลดแล้ว · ติดตั้งตอน Launch")
         : m.update_available ? h("span", { class: "badge warn" }, "Update available") : h("span", { class: "badge ok" }, "Up to date");
       const nameInput = h("input", { value: m.name, onchange: (e) => act(() => api("PUT", `/api/mods/${m.id}`, { name: e.target.value }), "เปลี่ยนชื่อแล้ว").then(load) });
       return h("tr", {},
@@ -338,7 +376,6 @@ async function pageMods() {
       h("tbody", {}, rows))));
   }
   await load();
-  pollProgress();
 }
 
 // ------------------------------------------------------------------ Profile editor
@@ -352,7 +389,8 @@ const SERVER_SECTIONS = [
     ["server.loopback", "Loopback (LAN only)", "bool"], ["server.upnp", "UPNP", "bool"],
     ["server.disconnect_timeout", "Disconnect Timeout (5-90 s)", "number"], ["server.max_desync", "Max Desync", "number"],
     ["server.max_ping", "Max Ping", "number"], ["server.max_packet_loss", "Max Packet Loss", "number"],
-    ["server.kick_slow_network", "Kick on slow network", "bool"], ["server.steam_protocol_max_data_size", "Steam Protocol Max Data Size", "number"]]],
+    ["server.kick_slow_network", "Kick on slow network", "bool"], ["server.steam_protocol_max_data_size", "Steam Protocol Max Data Size", "number"],
+    ["server.arma_units_timeout", "Arma Units Timeout (s)", "number"], ["server.mission_http_url", "Mission HTTP Download URL", "text", { wide: true }]]],
   ["AntiFlood", [
     ["server.antiflood_enabled", "Enable AntiFlood", "bool"], ["server.cycle_time", "Cycle Time", "number"],
     ["server.cycle_limit", "Cycle Limit", "number"], ["server.cycle_hard_limit", "Cycle Hard Limit", "number"],
@@ -374,13 +412,19 @@ const SERVER_SECTIONS = [
   ["Logging", [["server.netlog", "NetLog", "bool"], ["server.log_file", "Log File", "text"],
     ["server.timestamp_format", "Timestamp format", "select", { options: [["none", "none"], ["short", "short"], ["full", "full"]] }]]],
   ["MOTD", [["server.motd", "Message of the Day (1 line = 1 message)", "textarea"], ["server.motd_interval", "Delay between lines (s)", "number"]]],
+  ["Event scripts", [
+    ["server.on_user_connected", "onUserConnected", "text"], ["server.on_user_disconnected", "onUserDisconnected", "text"],
+    ["server.on_user_kicked", "onUserKicked", "text"], ["server.double_id_detected", "doubleIdDetected", "text"],
+    ["server.on_unsigned_data", "onUnsignedData", "text", { placeholder: "kick (_this select 0)" }],
+    ["server.on_hacked_data", "onHackedData", "text", { placeholder: "kick (_this select 0)" }],
+    ["server.on_different_data", "onDifferentData", "text"]]],
   ["Scripting / extra server.cfg lines", [["server.extra_config", "Appended as-is to server.cfg", "textarea", { rows: 5 }]]],
 ];
 const PERF_SECTIONS = [
   ["Performance", [
     ["basic.language", "Server Language", "select", { options: ["English", "Czech", "French", "German", "Italian", "Polish", "Portuguese", "Russian", "Spanish", "Turkish", "Chinese", "Chinesesimp", "Japanese", "Korean"].map((x) => [x, x]) }],
     ["launch.max_mem", "Force Maximum Memory MB (0 = auto)", "number"], ["launch.cpu_count", "Force CPU Count (0 = auto)", "number"],
-    ["launch.ex_threads", "exThreads (0 = auto, e.g. 7)", "number"], ["launch.enable_ht", "Enable Hyper Threading", "bool"],
+    ["launch.ex_threads", "exThreads (0 = auto, e.g. 7)", "number"], ["launch.limit_fps", "-limitFPS (0 = default)", "number"], ["launch.enable_ht", "Enable Hyper Threading", "bool"],
     ["launch.huge_pages", "-hugePages", "bool"], ["launch.load_mission_to_memory", "-loadMissionToMemory", "bool"],
     ["launch.enable_steam_logs", "-enableSteamLogs", "bool"], ["launch.no_logs", "-noLogs", "bool"],
     ["launch.be_path", "-bePath", "text"], ["launch.keys_folder", "-keysFolder", "text"],
@@ -389,9 +433,12 @@ const PERF_SECTIONS = [
     ["basic.max_msg_send", "MaxMsgSend", "number"], ["basic.max_size_guaranteed", "MaxSizeGuaranteed", "number"],
     ["basic.max_size_nonguaranteed", "MaxSizeNonguaranteed", "number"], ["basic.min_bandwidth", "MinBandwidth", "number"],
     ["basic.max_bandwidth", "MaxBandwidth", "number"], ["basic.min_error_to_send", "MinErrorToSend", "number"],
-    ["basic.min_error_to_send_near", "MinErrorToSendNear", "number"], ["basic.max_custom_file_size", "MaxCustomFileSize", "number"],
+    ["basic.min_error_to_send_near", "MinErrorToSendNear", "number"], ["basic.max_custom_file_size", "MaxCustomFileSize (bytes)", "number"],
+    ["basic.max_packet_size", "maxPacketSize", "number"],
     ["basic.terrain_grid", "terrainGrid", "number"], ["basic.view_distance", "viewDistance", "number"]]],
 ];
+const DLCS = [["contact", "Contact"], ["gm", "Global Mobilization"], ["vn", "S.O.G. Prairie Fire"], ["csla", "CSLA Iron Curtain"],
+  ["ws", "Western Sahara"], ["spe", "Spearhead 1944"], ["rf", "Reaction Forces"], ["ef", "Expeditionary Forces"]];
 const lvl = (n) => [[0, "Off / Never"], [1, "On / Limited"], [2, "Always"]].slice(0, n);
 const DIFFICULTY_FIELDS = [
   ["difficulty.reducedDamage", "Reduced damage", "select", { options: lvl(2) }], ["difficulty.groupIndicators", "Group indicators", "select", { options: lvl(3) }],
@@ -411,30 +458,58 @@ const DIFFICULTY_FIELDS = [
 ];
 
 async function pageProfile(pid) {
+  const root = main();
   let p;
-  try { p = await api("GET", `/api/profiles/${pid}`); } catch (e) { toast(e.message, true); return go("status"); }
+  try { p = await api("GET", `/api/profiles/${pid}`); } catch (e) { toast(e.message, true); return root === main() && go("status"); }
+  if (root !== main()) return;
   let dirty = false;
   const markDirty = () => { dirty = true; saveBtn.classList.add("primary"); };
   const runBadge = h("span", { class: "badge" }, "…");
   const saveBtn = h("button", { onclick: () => doSave() }, "💾 Save");
   const tabsBar = h("div", { class: "tabs" });
-  const body = h("div");
+  let body = h("div");
   const nameInput = h("input", { value: p.name, oninput: (e) => { p.name = e.target.value; markDirty(); } });
 
-  async function doSave() {
+  // Manual text (every profile imported from FASTER has it) is what the server reads. Saving carries form
+  // changes over to it; whatever still differs from the form is listed here.
+  const diffBox = h("div");
+  function showDifferences(list) {
+    diffBox.textContent = "";
+    if (!list || !list.length) return;
+    diffBox.append(h("div", { class: "card" }, h("h3", {}, `⚠️ ${list.length} ค่าในฟอร์มไม่ตรงกับที่เซิร์ฟใช้จริง`),
+      h("p", { class: "help" }, "โปรไฟล์นี้ใช้ข้อความ manual edit (เช่น นำเข้าจาก FASTER) เซิร์ฟใช้ค่าในคอลัมน์ 'เซิร์ฟใช้' · ถ้าอยากใช้ค่าในฟอร์มให้กดปุ่ม · จากนี้ไปแก้ฟอร์มแล้ว Save จะมีผลทันที"),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", {}, "ค่า"), h("th", {}, "เซิร์ฟใช้"), h("th", {}, "ฟอร์ม"), h("th", {}))),
+        h("tbody", {}, list.map((d) => h("tr", {}, h("td", {}, d.name), h("td", {}, d.used), h("td", {}, d.form),
+          h("td", {}, h("button", { class: "tiny", onclick: async () => {
+            if (dirty && !(await doSave())) return;
+            const r = await act(() => api("POST", `/api/profiles/${pid}/take-form`, { panel: d.panel, key: d.key }), "ใช้ค่าจากฟอร์มแล้ว (มีผลเมื่อเปิดเซิร์ฟครั้งหน้า)");
+            if (r) { Object.assign(p.manual, r.manual); showDifferences(r.differences); if (tab === "output") showTab("output"); }
+          } }, "ใช้ค่าในฟอร์ม")))))))));
+  }
+  async function doSave(redraw = true) {
+    dirty = false; // set again if something is typed while this is being saved
     const r = await act(() => api("POST", `/api/profiles/${pid}/save`, { profile: p }), (r) => `บันทึกไฟล์ config ไว้ที่ ${r.dir}`);
-    if (r) { dirty = false; saveBtn.classList.remove("primary"); refreshProfileLinks(); if (tab === "output") showTab("output"); }
+    if (!r) markDirty();
+    else {
+      if (!dirty) saveBtn.classList.remove("primary");
+      refreshProfileLinks();
+      Object.assign(p.manual, r.manual); showDifferences(r.preview.differences);
+      if (redraw && tab === "output") showTab("output");
+    }
+    return !!r;
   }
   const header = h("div", { class: "card" },
     h("div", { class: "row" }, h("label", {}, "Profile Name", nameInput), h("span", { class: "spacer" }), runBadge),
     h("div", { class: "row" }, saveBtn,
       h("button", { class: "primary", onclick: async () => { if (dirty && !confirm("ยังไม่ได้ Save — เปิดด้วยไฟล์ config เดิม?")) return; await act(() => api("POST", `/api/profiles/${pid}/launch`), "เปิดเซิร์ฟแล้ว"); refreshProfileLinks(); } }, "▶ Launch"),
       h("button", { class: "danger", onclick: async () => { await act(() => api("POST", `/api/profiles/${pid}/stop`), "หยุดเซิร์ฟแล้ว"); refreshProfileLinks(); } }, "■ Stop"),
-      h("button", { onclick: async () => { const r = await act(() => api("GET", `/api/profiles/${pid}/preview`)); if (r) { await navigator.clipboard.writeText(r.command_line).catch(() => {}); toast("คัดลอก command line แล้ว"); } } }, "📋 Copy command line"),
+      h("button", { onclick: async () => { const r = await act(() => api("GET", `/api/profiles/${pid}/preview`)); if (r) { if (await copyText(r.command_line)) toast("คัดลอก command line แล้ว"); else toast("เบราว์เซอร์ไม่ให้คัดลอก ดู command line ได้ในแท็บ Config files", true); } } }, "📋 Copy command line"),
       h("span", { class: "spacer" }),
       h("button", { onclick: async () => { const n = prompt("ชื่อโปรไฟล์ใหม่", p.name + " (copy)"); if (!n) return; const c = await act(() => api("POST", "/api/profiles", { name: n, copy_from: pid })); if (c) { await refreshProfileLinks(); go("profile:" + c.id); } } }, "Clone"),
       h("button", { class: "danger", onclick: async () => { if (!confirm(`ลบโปรไฟล์ ${p.name}?`)) return; if (await act(() => api("DELETE", `/api/profiles/${pid}`), "ลบแล้ว")) { await refreshProfileLinks(); go("status"); } } }, "Delete")));
-  main().append(h("h2", {}, "Profile: " + p.name), header, tabsBar, body);
+  main().append(h("h2", {}, "Profile: " + p.name), header, diffBox, tabsBar, body);
+  api("GET", `/api/profiles/${pid}/preview`).then((r) => showDifferences(r.differences)).catch(() => {});
   every(5000, async () => {
     const st = (await api("GET", "/api/status").catch(() => ({ servers: [] }))).servers.find((x) => x.id === pid);
     runBadge.textContent = st && st.running ? `Running · ${st.query ? st.query.players + "/" + st.query.max_players : "starting"}` : "Stopped";
@@ -446,13 +521,19 @@ async function pageProfile(pid) {
   for (const [k, label] of Object.entries(TABS)) tabsBar.append(h("button", { "data-tab": k, onclick: () => showTab(k) }, label));
 
   async function showTab(t) {
-    tab = t; body.textContent = "";
+    tab = t;
+    const fresh = h("div"); body.replaceWith(fresh); body = fresh;
     tabsBar.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tab === t));
     if (t === "profile") {
       body.append(section("Profile", p, [
         ["executable", "Server File", "select", { options: IS_LINUX() ? [["arma3server_x64", "arma3server_x64"], ["arma3server", "arma3server (32-bit)"]] : [["arma3server_x64.exe", "arma3server_x64.exe"], ["arma3server.exe", "arma3server.exe (32-bit)"], ["arma3serverprofiling_x64.exe", "arma3serverprofiling_x64.exe"]] }],
         ["port", "Port", "number", { help: "เปิด UDP port นี้ถึง +4 ที่ firewall/router (เช่น 2302-2306)" }],
-      ], markDirty));
+      ], markDirty), h("div", { class: "card" }, h("h3", {}, "Creator DLC"),
+        h("p", { class: "help" }, "โหลดใน -mod ก่อนม็อด · ต้องเลือก Branch เป็น Creator DLC ที่หน้า Steam Updater แล้วติดตั้งก่อน"),
+        h("div", { class: "grid" }, DLCS.map(([id, label]) => h("label", { class: "check" }, h("input", { type: "checkbox",
+          checked: p.launch.dlc.includes(id), onchange: (e) => {
+            p.launch.dlc = p.launch.dlc.filter((x) => x !== id).concat(e.target.checked ? [id] : []); markDirty();
+          } }), label)))));
     } else if (t === "mods") {
       await modsTab();
     } else if (t === "missions") {
@@ -469,7 +550,9 @@ async function pageProfile(pid) {
   }
 
   async function modsTab() {
+    const here = body;
     const all = await api("GET", "/api/mods");
+    if (here !== body) return;
     const byId = Object.fromEntries(all.map((m) => [m.id, m]));
     const box = h("div", { class: "card" });
     body.append(box);
@@ -477,6 +560,7 @@ async function pageProfile(pid) {
       box.textContent = "";
       const inProfile = p.mods.filter((e) => byId[e.id]);
       const others = all.filter((m) => !p.mods.some((e) => e.id === m.id));
+      const gone = p.mods.filter((e) => !byId[e.id]);
       const count = { c: 0, s: 0, hc: 0, o: 0 };
       inProfile.forEach((e) => { count.c += !!e.client; count.s += !!e.server; count.hc += !!e.hc; count.o += !!e.opt; });
       const toggle = (id, key, val) => {
@@ -494,6 +578,9 @@ async function pageProfile(pid) {
         h("td", {}, m.name, m.installed ? "" : h("span", { class: "badge bad" }, " not installed")),
         h("td", { class: "muted" }, m.type === "steam" ? m.id : "local"),
         ...["client", "server", "hc", "opt"].map((k) => h("td", { class: "c" }, h("input", { type: "checkbox", checked: e && e[k], onchange: (ev) => toggle(m.id, k, ev.target.checked) }))));
+      if (gone.length) box.append(h("div", { class: "row" },
+        h("span", { class: "badge bad" }, "ถูกลบจากคลังม็อดแล้ว"), h("span", {}, gone.map((e) => e.id).join(", ")), h("span", { class: "spacer" }),
+        h("button", { onclick: () => { p.mods = p.mods.filter((e) => byId[e.id]); markDirty(); render(); } }, "เอาออกจากโปรไฟล์")));
       box.append(
         h("div", { class: "row" }, h("h3", {}, "Mods"), h("span", { class: "spacer" }),
           h("span", { class: "muted" }, `Server+Client ${count.c} · Server only ${count.s} · HC ${count.hc} · Optional ${count.o}`)),
@@ -503,9 +590,10 @@ async function pageProfile(pid) {
           h("span", { class: "muted" }, "กด Launch แล้วจะคัดลอก key ให้เอง (เมื่อเปิด verifySignatures)"),
           h("label", { class: "check" }, "Import Launcher preset →", h("input", { type: "file", accept: ".html", onchange: async (ev) => {
             const f = ev.target.files[0]; if (!f) return;
-            if (dirty) await doSave();
+            if (!confirm("ใช้รายการ Server + Client ตาม preset นี้? ม็อด Server + Client เดิมที่ไม่อยู่ใน preset จะถูกเอาติ๊กออก (Server only / HC / Optional ยังอยู่)")) { ev.target.value = ""; return; }
+            if (dirty && !(await doSave())) return;
             const html = await f.text();
-            await act(() => api("POST", "/api/mods/import-preset", { html, profile_id: pid }), (r) => `นำเข้า ${r.ids.length} ม็อดเข้าโปรไฟล์ (กำลังโหลดม็อดใหม่ในหน้า Arma Mods)`);
+            await act(() => api("POST", "/api/mods/import-preset", { html, profile_id: pid }), (r) => `นำเข้า ${r.ids.length} ม็อดเข้าโปรไฟล์` + (r.warning ? " · " + r.warning : r.job ? " (กำลังโหลดม็อดใหม่ในหน้า Arma Mods)" : ""));
             p = await api("GET", `/api/profiles/${pid}`); render();
           } }))),
         h("p", { class: "help" }, "Server+Client = -mod (ผู้เล่นต้องมี) · Server only = -serverMod · HC = โหลดใน Headless Client · Optional = ไม่โหลด แต่ copy key ให้ผู้เล่นใช้ได้ · ลำดับ ▲▼ = load order"),
@@ -517,7 +605,9 @@ async function pageProfile(pid) {
   }
 
   async function missionsTab() {
+    const here = body;
     const available = await api("GET", "/api/missions").catch(() => []);
+    if (here !== body) return;
     body.append(section("Mission settings", p, [
       ["missions.override", "Mission Override (no class Missions, use admin #missions)", "bool"],
       ["missions.difficulty_preset", "Difficulty Preset (forcedDifficulty)", "select", { options: [["Recruit", "Recruit"], ["Regular", "Regular"], ["Veteran", "Veteran"], ["Custom", "Custom"]] }],
@@ -526,6 +616,9 @@ async function pageProfile(pid) {
     ], markDirty));
     const listBox = h("div", { class: "card" });
     body.append(listBox);
+    // FASTER and the Launcher write "Op%20Name.Altis" for a file called "Op Name.Altis"
+    const plain = (x) => { try { return decodeURIComponent(x).toLowerCase(); } catch { return x.toLowerCase(); } };
+    const same = (a, b) => plain(a) === plain(b);
     const renderList = () => {
       listBox.textContent = "";
       const chosen = p.missions.list;
@@ -533,12 +626,16 @@ async function pageProfile(pid) {
         h("button", { onclick: () => { p.missions.list = available.map((t) => ({ template: t, difficulty: "", enabled: true })); markDirty(); renderList(); } }, "เลือกทั้งหมด"),
         h("button", { onclick: () => { p.missions.list = []; markDirty(); renderList(); } }, "ล้าง")));
       if (!available.length) listBox.append(h("p", { class: "muted" }, "ไม่พบไฟล์ .pbo ใน <Arma dir>\\mpmissions"));
+      const gone = chosen.filter((x) => !available.some((t) => same(t, x.template)));
+      if (gone.length) listBox.append(h("div", { class: "row" },
+        h("span", { class: "badge bad" }, "เลือกไว้แต่ไม่พบไฟล์"), h("span", {}, gone.map((x) => x.template).join(", ")), h("span", { class: "spacer" }),
+        h("button", { onclick: () => { p.missions.list = chosen.filter((x) => !gone.includes(x)); markDirty(); renderList(); } }, "เอาออก")));
       listBox.append(h("table", {}, h("tbody", {}, available.map((t) => {
-        const e = chosen.find((x) => x.template === t);
+        const e = chosen.find((x) => same(t, x.template));
         return h("tr", { class: e ? "" : "off" },
           h("td", { class: "c" }, h("input", { type: "checkbox", checked: !!e, onchange: (ev) => {
             if (ev.target.checked) p.missions.list.push({ template: t, difficulty: "", enabled: true });
-            else p.missions.list = p.missions.list.filter((x) => x.template !== t);
+            else p.missions.list = p.missions.list.filter((x) => !same(t, x.template));
             markDirty(); renderList();
           } })),
           h("td", {}, t),
@@ -551,8 +648,10 @@ async function pageProfile(pid) {
   }
 
   async function outputTab() {
-    if (dirty) await doSave();
+    const here = body;
+    if (dirty) await doSave(false);
     const r = await api("GET", `/api/profiles/${pid}/preview`);
+    if (here !== body) return;
     const panel = (key, title) => {
       const ta = h("textarea", { value: r[key], spellcheck: "false" });
       ta.readOnly = !r.manual[key];
@@ -565,27 +664,28 @@ async function pageProfile(pid) {
     };
     body.append(h("div", { class: "card" }, h("h3", {}, "Command line"), h("div", { class: "cmd" }, r.command_line)),
       h("div", { class: "outputs" }, panel("server_cfg", "server.cfg"), panel("basic_cfg", "basic.cfg"), panel("arma3profile", "server.Arma3Profile")),
-      h("p", { class: "help" }, "ถ้าติ๊ก manual edit ระบบจะเขียนข้อความในช่องนั้นตรง ๆ แทนการสร้างจากฟอร์ม ยกเว้นมิชชั่นที่เลือกในแท็บ Missions ซึ่งใช้ค่าจากฟอร์มเสมอ · กด Save เพื่อเขียนไฟล์"));
+      h("p", { class: "help" }, "ถ้าติ๊ก manual edit เซิร์ฟจะใช้ข้อความในช่องนั้น · แก้ค่าในฟอร์มแล้วกด Save ระบบจะแก้เฉพาะบรรทัดของค่านั้นในข้อความให้ ส่วนอื่นคงเดิม · มิชชั่นใช้ตามที่เลือกในแท็บ Missions เสมอ"));
   }
 
   function rptTab() {
     const box = h("div", { class: "console tall" });
     const name = h("span", { class: "muted" });
     body.append(h("div", { class: "card" }, h("div", { class: "row" }, h("h3", {}, "RPT"), h("span", { class: "spacer" }), name), box));
-    let offset = -1;
-    const t = setInterval(async () => {
-      if (tab !== "rpt") return clearInterval(t);
-      const r = await api("GET", `/api/profiles/${pid}/rpt?offset=${offset}`).catch(() => null);
+    let offset = -1, file = "";
+    const here = body;
+    every(2000, async () => {
+      if (here !== body) return;
+      const r = await api("GET", `/api/profiles/${pid}/rpt?offset=${offset}&file=${encodeURIComponent(file)}`).catch(() => null);
       if (!r) return;
       if (!r.file) { name.textContent = "ยังไม่มีไฟล์ RPT (เปิดเซิร์ฟก่อน)"; return; }
-      name.textContent = r.file;
+      if (file && r.file !== file) box.textContent = "";
+      file = name.textContent = r.file;
       const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
       if (r.text) box.append(r.text);
       if (box.textContent.length > 400000) box.textContent = box.textContent.slice(-200000);
       offset = r.offset;
       if (atBottom) box.scrollTop = box.scrollHeight;
-    }, 2000);
-    timers.push(t);
+    });
   }
 
   showTab("profile");
@@ -688,9 +788,11 @@ function updateCard() {
 }
 
 async function pageSettings() {
+  const root = main();
   const s = await api("GET", "/api/settings");
   const folders = { text: (s.local_mod_folders || []).join("\n") };
   const found = await api("GET", "/api/import/faster").catch(() => ({}));
+  if (root !== main()) return;
   const imp = { path: found.path || "", overwrite: false };
   main().append(h("h2", {}, "Settings"),
     me.role === "owner" ? webAccessCard() : null,
@@ -721,7 +823,9 @@ const SB_STATUS = (s) => s === "posted" ? "ส่งแล้ว" : s === "new" 
   s.startsWith("error") ? "ส่งไม่สำเร็จ" + s.slice(6) : s;
 
 async function pageScoreboard() {
+  const root = main();
   const s = await api("GET", "/api/scoreboard");
+  if (root !== main()) return;
   const form = { enabled: s.enabled, webhook: "", recordings_dir: s.recordings_dir,
     min_players: s.min_players, min_minutes: s.min_minutes };
   const logBox = h("div", {}), ocapBox = h("div", {});

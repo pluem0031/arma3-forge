@@ -1,4 +1,5 @@
 """Generate server.cfg, basic.cfg, server.Arma3Profile and the launch command line from a profile."""
+import re
 from pathlib import Path
 
 from . import osdep
@@ -135,21 +136,62 @@ def server_cfg(p):
         out.append(f"forcedDifficulty = {q(m['difficulty_preset'])};")
     missions = [x for x in m.get("list", []) if x.get("enabled", True)]
     if missions and not m.get("override"):
-        out.append("class Missions")
-        out.append("{")
-        for n, x in enumerate(missions, 1):
-            out += [
-                f"    class Mission_{n}",
-                "    {",
-                f"        template = {q(x['template'])};",
-                f"        difficulty = {q(x.get('difficulty') or m.get('difficulty_preset') or 'Custom')};",
-                "        class Params {};",
-                "    };",
-            ]
-        out.append("};")
+        out += _missions_block(m, missions)
     if str(s.get("extra_config", "")).strip():
         out += ["", "// EXTRA (scripting / advanced)", str(s["extra_config"]).strip()]
     return "\n".join(x for x in out if x is not None) + "\n"
+
+
+def _missions_block(m, missions):
+    out = ["class Missions", "{"]
+    for n, x in enumerate(missions, 1):
+        out += [
+            f"    class Mission_{n}",
+            "    {",
+            f"        template = {q(x['template'])};",
+            f"        difficulty = {q(x.get('difficulty') or m.get('difficulty_preset') or 'Custom')};",
+            "        class Params {};",
+            "    };",
+        ]
+    return out + ["};"]
+
+
+def _blank(text, strings):
+    """Same length as text, with comments (and optionally string contents) replaced by spaces."""
+    def sub(mo):
+        s = mo.group(0)
+        if s[0] == '"' and not strings:
+            return s
+        return re.sub(r"[^\n]", " ", s)
+    return re.sub(r'"(?:[^"\n]|"")*"|//[^\n]*|/\*.*?\*/', sub, text, flags=re.S)
+
+
+def sync_missions(text, p):
+    """Put the missions picked in the profile into a hand-written server.cfg.
+
+    A manual server.cfg (every profile imported from FASTER has one) carries its own "class Missions",
+    so without this the mission list in the form had no effect. Everything else in the text is kept,
+    and the block is left alone when it already names the same missions (it may hold Params)."""
+    m = p["missions"]
+    picked = [x for x in m.get("list", []) if x.get("enabled", True)]
+    if not picked or m.get("override"):
+        return text
+    block = "\n".join(_missions_block(m, picked))
+    code = _blank(text, strings=True)
+    start = re.search(r"\bclass\s+Missions\s*\{", code, re.I)
+    if not start:
+        return text.rstrip() + "\n\n" + block + "\n"
+    depth, end = 1, start.end()
+    while end < len(code) and depth:
+        depth += {"{": 1, "}": -1}.get(code[end], 0)
+        end += 1
+    if depth:
+        return text  # unbalanced braces: don't guess
+    current = re.findall(r'\btemplate\s*=\s*"?([^";\n]+?)"?\s*;', _blank(text, strings=False)[start.start():end], re.I)
+    if [c.strip().lower() for c in current] == [str(x["template"]).strip().lower() for x in picked]:
+        return text
+    tail = re.match(r"\s*;", code[end:])
+    return text[:start.start()] + block + text[end + (tail.end() if tail else 0):]
 
 
 # ---------------------------------------------------------------- basic.cfg

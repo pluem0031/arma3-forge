@@ -564,7 +564,7 @@ async function pageProfile(pid) {
     };
     body.append(h("div", { class: "card" }, h("h3", {}, "Command line"), h("div", { class: "cmd" }, r.command_line)),
       h("div", { class: "outputs" }, panel("server_cfg", "server.cfg"), panel("basic_cfg", "basic.cfg"), panel("arma3profile", "server.Arma3Profile")),
-      h("p", { class: "help" }, "ถ้าติ๊ก manual edit ระบบจะเขียนข้อความในช่องนั้นตรง ๆ แทนการสร้างจากฟอร์ม · กด Save เพื่อเขียนไฟล์"));
+      h("p", { class: "help" }, "ถ้าติ๊ก manual edit ระบบจะเขียนข้อความในช่องนั้นตรง ๆ แทนการสร้างจากฟอร์ม ยกเว้นมิชชั่นที่เลือกในแท็บ Missions ซึ่งใช้ค่าจากฟอร์มเสมอ · กด Save เพื่อเขียนไฟล์"));
   }
 
   function rptTab() {

@@ -189,7 +189,8 @@ def profile_dir(pid_or_profile):
 def generated(p):
     man = p.get("manual") or {}
     return {
-        "server_cfg": man.get("server_cfg") if man.get("server_cfg") is not None else configgen.server_cfg(p),
+        "server_cfg": (configgen.sync_missions(man["server_cfg"], p) if man.get("server_cfg") is not None
+                       else configgen.server_cfg(p)),
         "basic_cfg": man.get("basic_cfg") if man.get("basic_cfg") is not None else configgen.basic_cfg(p),
         "arma3profile": man.get("arma3profile") if man.get("arma3profile") is not None else configgen.arma3profile(p),
     }
@@ -265,6 +266,11 @@ def launch(pid):
         d = profile_dir(p)
         if not (d / configgen.SERVER_CFG).exists():
             raise RuntimeError("Config files are not saved yet. Click Save first.")
+        cfg_file = d / configgen.SERVER_CFG  # written before the mission was changed? use the current choice
+        on_disk = cfg_file.read_text(encoding="utf-8", errors="surrogateescape")
+        wanted = configgen.sync_missions(on_disk, p)
+        if wanted != on_disk:
+            cfg_file.write_text(wanted, encoding="utf-8", errors="surrogateescape")
         mods_by_id = {m["id"]: m for m in mods.all_mods()}
         enabled = [mods_by_id[e["id"]] for e in p["mods"]
                    if e["id"] in mods_by_id and (e.get("client") or e.get("server") or e.get("hc"))]
